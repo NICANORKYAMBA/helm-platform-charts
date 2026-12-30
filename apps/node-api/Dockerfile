@@ -1,5 +1,5 @@
 # Node API: pinned base image digest, fixed numeric non-root user, no package managers at runtime.
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 ARG APP_VERSION=1.0.1
 LABEL org.opencontainers.image.title="node-api" \
