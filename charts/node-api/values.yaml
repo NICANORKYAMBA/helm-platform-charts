@@ -6,7 +6,7 @@ replicaCount: 2
 image:
   registry: ""
   repository: node-api
-  tag: "1.0.0"          # pin a version or commit SHA; "latest" is rejected
+  tag: "1.0.1"          # pin a version or commit SHA; "latest" is rejected
   pullPolicy: IfNotPresent
 
 containerPort: 8080
@@ -24,7 +24,7 @@ serviceAccount:
 # Non-secret settings only (keys that look like secrets are rejected by the schema)
 config:
   ENVIRONMENT: production
-  VERSION: "1.0.0"
+  VERSION: "1.0.1"
   APP_NAME: node-api
   CACHE_ENABLED: "true"
 

@@ -1,18 +1,25 @@
-# Backend API: multi-stage build, pinned versions, fixed numeric non-root user
-FROM python:3.11-slim AS builder
+# Backend API: multi-stage build, pinned versions, fixed numeric non-root user.
+# The base image is pinned by digest, so a rebuild uses exactly the image that was scanned.
+# Dependabot (.github/dependabot.yml) proposes digest updates as pull requests.
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS builder
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
-ARG APP_VERSION=1.0.0
+ARG APP_VERSION=1.0.1
 LABEL org.opencontainers.image.title="backend-api" \
-      org.opencontainers.image.version="${APP_VERSION}"
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.source="https://github.com/NICANORKYAMBA/helm-platform-charts"
 
-# Fixed numeric UID and GID, so Kubernetes runAsNonRoot can verify the user
-RUN groupadd -r -g 10001 appgroup && useradd -r -u 10001 -g appgroup -d /app appuser
+# Install OS security fixes, then remove the package tools the app never uses at runtime:
+# fewer packages means fewer vulnerabilities to scan, patch and explain.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip uninstall -y pip setuptools wheel \
+ && groupadd -r -g 10001 appgroup && useradd -r -u 10001 -g appgroup -d /app appuser
 
 WORKDIR /app
 COPY --from=builder /install /usr/local
@@ -26,5 +33,6 @@ ENV APP_ENV=production \
 USER 10001
 EXPOSE 5000
 
-# exec so gunicorn is PID 1 and receives SIGTERM on rolling updates
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT} --workers 2 --worker-tmp-dir /tmp app:app"]
+# exec so gunicorn is PID 1 and receives SIGTERM on rolling updates.
+# --no-control-socket: gunicorn 27 opens a control socket under /app, which fails on a read-only root filesystem
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT} --workers 2 --worker-tmp-dir /tmp --no-control-socket app:app"]

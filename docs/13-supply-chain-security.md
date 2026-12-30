@@ -1,0 +1,238 @@
+# 13. Supply chain security: scan, SBOM, sign, attest, verify
+
+Chapters 1 to 12 make sure the **charts** are correct. This chapter makes sure the **things they deploy** are trustworthy: that an image has no known fixable vulnerabilities, that you know exactly what is inside it, and that the image running in the cluster is the one this repository's pipeline built, not something pushed under the same tag by someone else.
+
+## Why it matters
+
+Attackers increasingly go after the build and delivery path instead of the application:
+
+| Incident | What was attacked | The control that helps |
+|---|---|---|
+| SolarWinds (2020) | the build system injected a backdoor into signed releases | provenance: a record of which source and build produced an artifact |
+| Codecov (2021) | a modified script in CI stole secrets | pinned, verified tools; least-privilege tokens |
+| xz-utils (2024) | a backdoor in a widely used dependency | SBOMs: find out in minutes whether you ship it |
+| tj-actions/changed-files (2025) | a GitHub Action's tags were moved to malicious code | pin actions to full commit SHAs |
+
+The industry frameworks are **SLSA** (Supply-chain Levels for Software Artifacts, from the OpenSSF) and **Sigstore** (free signing infrastructure, used by Kubernetes, npm, PyPI and many others). Everything here is vendor-neutral: Snyk, Prisma, Aqua, Notary and AWS Signer do the same jobs.
+
+## What this repository does
+
+```
+pull request / push to main                      version tag (v*)
+──────────────────────────                       ───────────────────────────────────────────────
+test:   chart tests, kubeconform,                publish-images (per app, only if the tag is new):
+        Trivy misconfiguration scan                build → scan again → push → sign by digest
+images: build + Trivy scan                         → SBOM attestation → SLSA provenance attestation
+        (fixable HIGH/CRITICAL or a secret       publish-charts: push new chart versions → sign → verify
+        fails the build)                         verify: check every signature, SBOM and provenance
+deploy: kind install + helm test                         the way a consumer would
+```
+
+| Control | Where |
+|---|---|
+| Vulnerability and secret scanning, with a gate | `images` and `publish-images` jobs |
+| Misconfiguration scanning of the rendered charts | `test` job |
+| Hardened images: base pinned by digest, OS updates, no package managers at runtime | `apps/*/Dockerfile` |
+| SBOM (CycloneDX), attached as a signed attestation | `publish-images` |
+| Keyless signatures on images and charts | `publish-images`, `publish-charts` |
+| SLSA build provenance | `publish-images` (`actions/attest-build-provenance`) |
+| Every action pinned to a commit SHA, scanners pinned by digest | `.github/workflows/charts.yml` |
+| Pins kept current by pull requests | `.github/dependabot.yml` |
+| Published versions never overwritten | `scripts/publish-charts.sh`, `publish-images` |
+
+## 1. Scanning, and what the first scan found
+
+The first scan of the original images, with Trivy 0.76.2:
+
+| Image | CRITICAL | HIGH | of which fixable |
+|---|---|---|---|
+| `node-api:1.0.0` | 1 | 39 | 1 critical, 38 high |
+| `backend-api:1.0.0` | 0 | 57 | 4 high |
+
+Grouping the fixable findings by package showed where they came from:
+
+* **node-api:** every Node.js finding (`cross-spawn`, `tar`, `brace-expansion`, ...) was inside **npm's own bundled packages**. The app has no dependencies and never runs npm. Three more were in Alpine's `busybox`.
+* **backend-api:** `gunicorn 21.2.0` (2 HIGH), plus `wheel` and `jaraco.context`, which belong to **pip and setuptools**, again tools the running app never uses.
+
+The fix was not to chase CVEs one by one but to **remove what doesn't need to be there**:
+
+```dockerfile
+# node-api: the app has no dependencies, so npm, npx, yarn and corepack are only attack surface
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/corepack
+```
+
+```dockerfile
+# backend-api: OS fixes, then remove pip/setuptools/wheel from the runtime image
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip uninstall -y pip setuptools wheel ...
+```
+
+plus `flask 3.1.3` and `gunicorn 27.0.1`. Result for `1.0.1`:
+
+| Image | CRITICAL | HIGH | fixable |
+|---|---|---|---|
+| `node-api:1.0.1` | 0 | 0 | 0 |
+| `backend-api:1.0.1` | 0 | 53 | **0** |
+
+The 53 remaining HIGH findings in backend-api are Debian packages with **no fix released yet**. That's why the gate is:
+
+```bash
+trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 <image>
+```
+
+**Fail on what you can fix; track what you can't.** A gate that fails on unfixable findings gets switched off within a week. Unfixed findings are handled by a policy instead: review them, check whether the vulnerable code is even reachable, and watch for fixes (the next scan picks them up automatically). If a fixable finding must be accepted for a while, record it in `.trivyignore.yaml` with the reason, an owner and an expiry date (`expired_at`), so the exception is reviewed, not forgotten.
+
+Upgrading gunicorn also showed why every change needs a real test: gunicorn 27 opens a control socket under `/app`, which fails on the read-only root filesystem the charts enforce. The Dockerfile now passes `--no-control-socket`.
+
+**Secrets:** `--scanners secret` finds credentials baked into image layers. A fake GitHub token written to `/app/.env` fails the build as CRITICAL (`GitHub (github-pat)`). Trivy deliberately skips AWS's documented example keys (anything containing `EXAMPLE`), so test with a realistic fake.
+
+**Misconfiguration:** `trivy config` on the rendered dev and prod manifests finds no HIGH or CRITICAL issues. It reports one MEDIUM, KSV-0125 "Restrict container images to trusted registries", which is an admission policy's job (gap 2: Kyverno).
+
+## 2. SBOM: knowing what you ship
+
+A **Software Bill of Materials** lists every package in an artifact, with versions and licences. When the next xz-utils or Log4Shell is announced, the question "do we run it anywhere?" becomes a search instead of a week of rebuilding and rescanning.
+
+```bash
+syft scan registry:localhost:5001/node-api:1.0.1 -o cyclonedx-json=node-api.cdx.json   # 106 components
+trivy sbom node-api.cdx.json      # scan the SBOM later, without the image
+```
+
+Two formats dominate: **CycloneDX** (OWASP, security focus) and **SPDX** (Linux Foundation, licence focus). Tools also catalogue differently: Syft listed 106 components for node-api and Trivy 21, because Syft also records individual files and binaries. Pick one tool and format and use it consistently. CI uses Trivy for the SBOM because its own image signature can be verified (see section 5), and Syft's images are not signed.
+
+An SBOM is only useful if it can be trusted, so CI attaches it to the image as a **signed attestation** (section 4).
+
+## 3. Signing: proving where an artifact came from
+
+A tag such as `node-api:1.0.1` is a movable label. Anyone who can push to the registry can point it at another image. A **digest** (`sha256:...`) identifies exact content, and a **signature** on that digest proves who produced it.
+
+### Keyless signing (what CI does)
+
+```bash
+cosign sign --yes ghcr.io/nicanorkyamba/node-api@sha256:...
+```
+
+There is no private key to store, rotate or leak:
+
+1. The job gets a short-lived **OIDC token** from GitHub (`id-token: write`). It says "this is workflow `charts.yml` of repo X, running for tag `v0.1.1`".
+2. Sigstore's **Fulcio** issues a certificate valid for about 10 minutes, with that identity inside it.
+3. Cosign signs the digest, and the signature is recorded in **Rekor**, a public, append-only transparency log. A signature made with a stolen token would show up there.
+
+Verifying checks the identity, not a key:
+
+```bash
+cosign verify ghcr.io/nicanorkyamba/node-api:1.0.1 \
+  --certificate-identity-regexp '^https://github.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+That reads: *signed by this repository's `charts.yml` workflow, running for a version tag*. A signature from a fork, a branch, a different workflow or a developer's laptop fails.
+
+### Key-pair signing (air-gapped or private registries)
+
+Where Sigstore's public services can't be reached (many banks), use a key pair, ideally held in a KMS or HSM (`--key awskms://...`, `hashivault://...`). Tested locally with a throwaway registry:
+
+```bash
+cosign generate-key-pair                                     # cosign.key (encrypted) + cosign.pub
+cosign signing-config create --no-default-fulcio --no-default-rekor \
+  --no-default-oidc --no-default-tsa --out offline-signing-config.json
+cosign sign --key cosign.key --signing-config offline-signing-config.json \
+  --allow-insecure-registry -y localhost:5001/node-api@sha256:bda92706...
+cosign verify --key cosign.pub --insecure-ignore-tlog --allow-insecure-registry localhost:5001/node-api@sha256:bda92706...
+```
+
+Cosign 3 replaced `--tlog-upload=false` with a signing config that lists no transparency log; `--insecure-ignore-tlog` on verify says the same thing explicitly.
+
+### What the tests proved
+
+| Test | Result |
+|---|---|
+| Original image, right key | verified |
+| A backdoored image pushed under the **same tag** | `no signatures found` |
+| The original digest after the tag was moved | still verified: the signature follows the content, not the tag |
+| A different key | `accepted signatures do not match threshold, Found: 0, Expected 1` |
+
+`cosign tree <image>` shows what is stored next to an image: signatures, attestations and SBOMs, as OCI referrers in the same registry.
+
+## 4. Attestations and SLSA provenance
+
+A signature says *who*. An **attestation** is a signed statement *about* an artifact, in the in-toto format:
+
+* **SBOM attestation:** `cosign attest --type cyclonedx --predicate sbom.cdx.json <image@digest>`. Verified locally: `cosign verify-attestation --type cyclonedx ...` returned predicate type `https://cyclonedx.org/bom` with 106 components.
+* **Build provenance:** `actions/attest-build-provenance` records the source repository, commit, workflow, trigger and runner. GitHub documents that this, on GitHub-hosted runners, meets **SLSA Build Level 2** (signed provenance from a hosted build service). Level 3 additionally needs the build isolated from the workflow being built (a reusable workflow).
+
+```bash
+gh attestation verify oci://ghcr.io/nicanorkyamba/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
+```
+
+## 5. Securing the pipeline itself
+
+The scanner and the signer are code too:
+
+* **Actions pinned to full commit SHAs** (`actions/checkout@3d3c42e5...  # v7.0.1`). A tag like `@v4` can be moved to malicious code; a SHA cannot. Dependabot proposes updates as pull requests.
+* **Fewer actions:** builds, pushes and logins use plain `docker` and `helm` commands. Five third-party actions remain (checkout, setup-helm, kind, cosign-installer, attest-build-provenance), each pinned.
+* **Scanners pinned by digest and verified:** CI runs `aquasec/trivy@sha256:8f6bb947...`. Its signature was checked before pinning:
+
+  ```bash
+  cosign verify aquasec/trivy:0.76.2 \
+    --certificate-identity-regexp '^https://github.com/aquasecurity/trivy/' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
+
+* **Least privilege:** the workflow default is `contents: read`. Only the publish jobs get `packages: write`, `id-token: write` (signing) and `attestations: write`. Pull requests from forks get a read-only token and never publish.
+* **Base images pinned by digest** in the Dockerfiles, so a rebuild uses exactly what was scanned.
+* **Immutable versions:** `publish-charts.sh` and `publish-images` skip any version already in the registry. `helm package` embeds timestamps, so re-pushing an unchanged chart would give the same version a new digest and break every signature and pin that referred to it. The first release with signing skips `platform-lib 0.1.0`, which was published before signing existed, so the `verify` job reports it as a notice instead of failing.
+
+## 6. What this does not cover yet
+
+| Gap | Covered by |
+|---|---|
+| The cluster still runs unsigned images if asked to | gap 2: Kyverno `verifyImages`, Pod Security admission |
+| Source protection (branch rules, required reviews, signed commits) | repository settings |
+| Static analysis of application code, dependency and IaC scanning in pull requests | gap 4: the security-gated pipeline |
+| Private registry with built-in scanning (Harbor) | gap 4 |
+
+## Try it
+
+```bash
+# scan
+trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed node-api:1.0.0   # fails: 1 critical, 38 high
+trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed node-api:1.0.1   # clean
+# misconfigurations
+helm template platform charts/platform -f environments/prod.yaml > /tmp/prod.yaml && trivy config /tmp/prod.yaml
+# verify the published release (after the v0.1.1 tag)
+cosign verify ghcr.io/nicanorkyamba/node-api:1.0.1 \
+  --certificate-identity-regexp '^https://github.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/nicanorkyamba/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
+```
+
+The hands-on version, with a local registry, your own key pair and a tampered image, is Part 2 of Lab 02 in the CKAD repository.
+
+## Interview questions
+
+**What is software supply chain security?**
+Making sure everything between a commit and a running workload can be trusted: dependencies, base images, build tools, the pipeline, the registry and the deployment. You scan what you ship, record what's inside it, sign it, record how it was built, and verify all of that before it runs.
+
+**Your scanner reports 53 HIGH vulnerabilities. Do you block the release?**
+Not on that number alone. I gate on fixable HIGH and CRITICAL, because those I can act on today. The unfixed ones I review for reachability and exposure, track, and pick up automatically when fixes ship. A temporary exception goes in an ignore file with an owner and an expiry date. In this project most findings disappeared by removing npm and pip from the runtime images, not by patching.
+
+**Tag or digest?**
+A tag is a movable label; a digest is the content. Deploy and sign by digest. I showed it here: a backdoored image pushed under the same tag had no valid signature, while the original digest still verified.
+
+**What does keyless signing mean? Where is the key?**
+There is no long-lived key. The CI job proves its identity with a short-lived OIDC token, Fulcio issues a short-lived certificate for that identity, the signature goes into the Rekor transparency log, and verification checks the identity (this repo, this workflow, a version tag) instead of a key. Nothing can leak because nothing is stored.
+
+**SBOM: what is it and when did it help?**
+A list of every component in an artifact. The value is response time: when a vulnerability like xz-utils is announced, you search your SBOMs instead of rescanning everything. I attach mine as signed attestations so they can't be swapped.
+
+**What is SLSA, and which level does this reach?**
+A framework of levels for build integrity. Signed provenance from a hosted build service is Build Level 2, which GitHub artifact attestations on hosted runners provide. Level 3 needs an isolated, hardened build, for example a reusable workflow the project can't modify.
+
+**How do you secure GitHub Actions?**
+Pin third-party actions to commit SHAs and update them through reviewed pull requests, use as few as possible, give the token least privilege per job, use OIDC instead of stored cloud keys, and verify the tools you run.
+
+**Signed images are pushed. What stops someone running an unsigned one?**
+Nothing yet: that's admission control. Kyverno `verifyImages` (or Sigstore policy-controller) rejects pods whose images aren't signed by the expected identity. That is the next step for this project.

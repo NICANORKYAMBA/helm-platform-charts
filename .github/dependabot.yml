@@ -1,0 +1,21 @@
+# Pinning to digests and SHAs stops silent changes; Dependabot keeps the pins current.
+# Every update arrives as a pull request, so it runs through the same scans and tests.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/apps/backend-api, /apps/node-api]
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: pip
+    directory: /apps/backend-api
+    schedule:
+      interval: weekly

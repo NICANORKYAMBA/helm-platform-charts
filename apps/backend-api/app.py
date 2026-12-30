@@ -12,7 +12,7 @@ app = Flask(__name__)
 
 # These will come from ConfigMaps/Secrets in Kubernetes
 APP_ENV = os.environ.get("APP_ENV", "development")
-APP_VERSION = os.environ.get("APP_VERSION", "1.0.0")
+APP_VERSION = os.environ.get("APP_VERSION", "1.0.1")
 DB_HOST = os.environ.get("DB_HOST", "localhost")
 DB_PASSWORD = os.environ.get("DB_PASSWORD", "not-set")
 SECRET_KEY = os.environ.get("SECRET_KEY", "default-secret")

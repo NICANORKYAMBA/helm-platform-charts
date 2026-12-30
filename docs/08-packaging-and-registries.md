@@ -45,6 +45,13 @@ scripts/publish-charts.sh oci://localhost:5001/charts --plain-http     # local t
 
 It packages in dependency order (library, services, umbrella) and pushes each one. One bug fixed while writing it is worth remembering: finding the package with the glob `platform-*.tgz` also matched `platform-lib-0.1.0.tgz`, so two files were pushed at once and the push failed. The script now uses the exact path that `helm package` prints.
 
+Two more rules it enforces:
+
+- **Versions already in the registry are skipped, never re-pushed.** `helm package` embeds timestamps, so re-pushing an unchanged `platform-lib 0.1.0` would give the same version a new digest, and every pin or signature that referred to the old digest would break. The script checks with `helm show chart` first.
+- **All dependencies are built before anything is skipped,** leaves first, because `helm dependency build` is not recursive: a skipped service must still be complete inside the umbrella.
+
+Each chart it pushes is written to `dist/pushed.txt` as `<ref>@<digest>`, which CI signs ([chapter 13](13-supply-chain-security.md)).
+
 Try it against a throwaway registry:
 
 ```bash
@@ -53,7 +60,7 @@ make publish-local                # starts registry:2 on port 5001, pushes all f
 
 ## Publishing from CI
 
-The `publish` job in `.github/workflows/charts.yml` runs only on tags that start with `v`, and only after the test and deploy jobs pass:
+The `publish-images` and `publish-charts` jobs in `.github/workflows/charts.yml` run only on tags that start with `v`, and only after the test, image scan and deploy jobs pass:
 
 ```bash
 git tag -a v0.2.0 -m "v0.2.0: ..."     # after bumping chart versions to 0.2.0

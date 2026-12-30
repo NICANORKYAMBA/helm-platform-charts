@@ -61,7 +61,7 @@ In `charts/platform/Chart.yaml`:
     condition: web.enabled
 ```
 
-In `charts/platform/values.yaml`, add `web: { enabled: true }`. In `charts/platform/values.schema.json`, allow the new key (`"web": { "type": "object" }`); the umbrella schema rejects unknown keys too. In the `Makefile`'s `deps` target and in `scripts/publish-charts.sh`, add `web` before `platform`.
+In `charts/platform/values.yaml`, add `web: { enabled: true }`. In `charts/platform/values.schema.json`, allow the new key (`"web": { "type": "object" }`); the umbrella schema rejects unknown keys too. In the `Makefile`'s `deps` target and in both loops of `scripts/publish-charts.sh`, add `web` before `platform`.
 
 ```bash
 make deps

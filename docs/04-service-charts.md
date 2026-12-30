@@ -20,7 +20,7 @@ Every service chart has exactly the same keys, defined once in `schema/service-v
 | Key | Purpose | Default |
 |---|---|---|
 | `replicaCount` | pods when autoscaling is off | `2` |
-| `image.registry`, `.repository`, `.tag`, `.pullPolicy` | which image; the tag must be pinned | `backend-api:1.0.0` |
+| `image.registry`, `.repository`, `.tag`, `.pullPolicy` | which image; the tag must be pinned | `backend-api:1.0.1` |
 | `containerPort` | port the app listens on (1024 or above, since the app runs as non-root) | `5000` / `8080` |
 | `service.type`, `.port` | how other workloads reach it | `ClusterIP`, `80` |
 | `serviceAccount.create`, `.name`, `.automountToken`, `.annotations` | identity; annotations carry the IRSA role on EKS | own account, no token |

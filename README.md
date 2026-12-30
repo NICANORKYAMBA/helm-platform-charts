@@ -2,9 +2,9 @@
 
 [![charts](https://github.com/NICANORKYAMBA/helm-platform-charts/actions/workflows/charts.yml/badge.svg)](https://github.com/NICANORKYAMBA/helm-platform-charts/actions/workflows/charts.yml)
 
-Helm charts for onboarding services onto a Kubernetes platform the same way every time. A **library chart** holds the templates, each **service chart** is just values, and an **umbrella chart** deploys the services together as **subchart dependencies**. A shared **values schema** and template checks act as guardrails, so an unsafe or mistyped release is refused before it reaches the cluster. CI tests every change, publishes versioned charts to an **OCI registry**, and **Argo CD** deploys pinned versions with an ApplicationSet.
+Helm charts for onboarding services onto a Kubernetes platform the same way every time. A **library chart** holds the templates, each **service chart** is just values, and an **umbrella chart** deploys the services together as **subchart dependencies**. A shared **values schema** and template checks act as guardrails, so an unsafe or mistyped release is refused before it reaches the cluster. CI tests every change, scans the images, publishes **signed** charts and images with **SBOMs and SLSA provenance** to an **OCI registry**, and **Argo CD** deploys pinned versions with an ApplicationSet.
 
-**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 12 chapters from Helm basics to GitOps, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
+**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 13 chapters from Helm basics to GitOps and supply chain security, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
 
 ## Layout
 
@@ -69,6 +69,28 @@ helm install platform oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.
   -n platform-sandbox --create-namespace -f environments/dev.yaml
 ```
 
+## Supply chain security
+
+Every image and chart that reaches the registry is scanned, described, signed and attested by CI, and checked again the way a consumer would check it. See [chapter 13](docs/13-supply-chain-security.md).
+
+| Control | How |
+|---|---|
+| Vulnerability and secret scanning | Trivy fails the build on fixable HIGH or CRITICAL findings, or on a secret in any layer |
+| Misconfiguration scanning | Trivy checks the rendered dev and prod manifests |
+| Hardened images | base images pinned by digest, OS updates applied, no package managers in the runtime image |
+| SBOM | CycloneDX, attached to each image as a signed attestation |
+| Signatures | keyless Cosign signatures (GitHub OIDC, Sigstore) on images and charts, by digest |
+| Provenance | SLSA build provenance from GitHub artifact attestations |
+| Pipeline | actions pinned to commit SHAs, scanner pinned by digest and its signature verified, least-privilege tokens, Dependabot updates |
+| Immutability | published image tags and chart versions are never overwritten |
+
+```bash
+cosign verify ghcr.io/nicanorkyamba/node-api:1.0.1 \
+  --certificate-identity-regexp '^https://github.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/nicanorkyamba/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
+```
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -79,8 +101,8 @@ helm install platform oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.
 ./tests/run-tests.sh                                   # 34 checks: lint, renders, guardrails
 
 # local cluster (minikube shown)
-minikube image build --all -t backend-api:1.0.0 apps/backend-api
-minikube image build --all -t node-api:1.0.0 apps/node-api
+minikube image build --all -t backend-api:1.0.1 apps/backend-api
+minikube image build --all -t node-api:1.0.1 apps/node-api
 make deps                                              # services first, then the umbrella (not recursive)
 helm upgrade --install platform charts/platform -n platform-sandbox --create-namespace \
   -f environments/dev.yaml --wait
@@ -108,6 +130,15 @@ Also verified:
 - Argo CD deploys chart `0.1.0` with values from git: Synced and Healthy
 - self-heal: a manual scale to 5 replicas was reverted to 2 within seconds; a deleted ConfigMap was recreated
 - a values change pushed to git (node-api to 3 replicas in dev) rolled out with no manual step
+
+Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
+
+- first scan of the original images: node-api 1 CRITICAL and 38 fixable HIGH, all inside npm and busybox; backend-api 4 fixable HIGH (gunicorn, pip tooling)
+- after hardening (`1.0.1`): node-api 0 vulnerabilities, backend-api 0 fixable; both still pass `helm test` on a read-only root filesystem
+- the image gate fails the original node-api and passes both hardened images; a fake GitHub token baked into a layer fails as CRITICAL
+- rendered dev and prod manifests: 0 HIGH or CRITICAL misconfigurations
+- local signing test: a backdoored image pushed under the same tag has no valid signature; a different key is rejected; the SBOM attestation verifies
+- publishing from a clean checkout skips versions already in the registry, and the umbrella pulled back from the registry renders identically to the local chart
 
 CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
 

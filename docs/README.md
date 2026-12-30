@@ -1,6 +1,6 @@
 # Learning guide
 
-This guide teaches everything in the repository, from Helm basics to deploying published charts with Argo CD. Work through it in order. Each chapter ends with commands to run, so you see every idea working on a real cluster, not just on the page.
+This guide teaches everything in the repository, from Helm basics to deploying published charts with Argo CD and securing the supply chain behind them. Work through it in order. Each chapter ends with commands to run, so you see every idea working on a real cluster, not just on the page.
 
 | # | Chapter | You will be able to |
 |---|---|---|
@@ -16,6 +16,7 @@ This guide teaches everything in the repository, from Helm basics to deploying p
 | 10 | [Exercise: onboard a new service](10-exercise-onboard-a-service.md) | add a third service yourself, with a tested solution to check against |
 | 11 | [Troubleshooting](11-troubleshooting.md) | read the common Helm and Argo CD errors and fix them |
 | 12 | [Interview preparation](12-interview-prep.md) | answer the questions a platform or DevSecOps interviewer will ask |
+| 13 | [Supply chain security](13-supply-chain-security.md) | scan, SBOM, sign, attest and verify images and charts, and secure the pipeline itself |
 
 ## Before you start
 

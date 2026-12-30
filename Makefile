@@ -25,8 +25,8 @@ render: deps     ## print what would be applied for ENV (default dev)
 	helm template platform charts/platform -f environments/$(ENV).yaml
 
 images:          ## build the two app images inside minikube (all nodes)
-	minikube image build --all -t backend-api:1.0.0 apps/backend-api
-	minikube image build --all -t node-api:1.0.0 apps/node-api
+	minikube image build --all -t backend-api:1.0.1 apps/backend-api
+	minikube image build --all -t node-api:1.0.1 apps/node-api
 
 install: deps    ## install or upgrade the platform into NS with the CLI
 	helm upgrade --install platform charts/platform -n $(NS) --create-namespace -f environments/$(ENV).yaml --wait

@@ -4,7 +4,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 
 const PORT = process.env.PORT || 8080;
-const VERSION = process.env.VERSION || '1.0.0';
+const VERSION = process.env.VERSION || '1.0.1';
 const APP_NAME = process.env.APP_NAME || 'ckad-app';
 const ENVIRONMENT = process.env.ENVIRONMENT || 'development';
 const DB_HOST = process.env.DB_HOST || 'localhost';
