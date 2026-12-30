@@ -1,0 +1,48 @@
+# Short names for the commands used while working on the charts. Run `make help`.
+ENV ?= dev
+# Argo CD owns platform-dev, so CLI experiments default to their own namespace
+NS  ?= platform-sandbox
+
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local
+
+help:            ## list the targets
+	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
+
+deps:            ## build chart dependencies (library into services, services into the umbrella)
+	helm dependency build charts/backend-api
+	helm dependency build charts/node-api
+	helm dependency build charts/platform
+
+lint: deps       ## lint every chart, and the umbrella with each environment's values
+	helm lint charts/backend-api charts/node-api charts/platform
+	helm lint charts/platform -f environments/dev.yaml
+	helm lint charts/platform -f environments/prod.yaml
+
+test:            ## run the 34 chart tests
+	./tests/run-tests.sh
+
+render: deps     ## print what would be applied for ENV (default dev)
+	helm template platform charts/platform -f environments/$(ENV).yaml
+
+images:          ## build the two app images inside minikube (all nodes)
+	minikube image build --all -t backend-api:1.0.0 apps/backend-api
+	minikube image build --all -t node-api:1.0.0 apps/node-api
+
+install: deps    ## install or upgrade the platform into NS with the CLI
+	helm upgrade --install platform charts/platform -n $(NS) --create-namespace -f environments/$(ENV).yaml --wait
+
+verify:          ## rollout status and helm test for the release in NS
+	kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n $(NS)
+	helm test platform -n $(NS) --logs
+
+history:         ## release history in NS
+	helm history platform -n $(NS)
+
+uninstall:       ## remove the CLI-installed release from NS
+	helm uninstall platform -n $(NS)
+
+publish-local:   ## push every chart to a throwaway local OCI registry on port 5001
+	docker run -d --rm --name hpc-registry -p 5001:5000 registry:2
+	sleep 3
+	./scripts/publish-charts.sh oci://localhost:5001/charts --plain-http
+	docker rm -f hpc-registry

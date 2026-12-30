@@ -2,7 +2,9 @@
 
 [![charts](https://github.com/NICANORKYAMBA/helm-platform-charts/actions/workflows/charts.yml/badge.svg)](https://github.com/NICANORKYAMBA/helm-platform-charts/actions/workflows/charts.yml)
 
-Helm charts for onboarding services onto a Kubernetes platform the same way every time. A **library chart** holds the templates, each **service chart** is just values, and an **umbrella chart** deploys the services together as **subchart dependencies**. A shared **values schema** and template checks act as guardrails, so an unsafe or mistyped release is refused before it reaches the cluster.
+Helm charts for onboarding services onto a Kubernetes platform the same way every time. A **library chart** holds the templates, each **service chart** is just values, and an **umbrella chart** deploys the services together as **subchart dependencies**. A shared **values schema** and template checks act as guardrails, so an unsafe or mistyped release is refused before it reaches the cluster. CI tests every change, publishes versioned charts to an **OCI registry**, and **Argo CD** deploys pinned versions with an ApplicationSet.
+
+**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 12 chapters from Helm basics to GitOps, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
 
 ## Layout
 
@@ -17,9 +19,14 @@ schema/
   service-values.schema.json   the one values contract every service chart copies
 environments/
   dev.yaml, prod.yaml           per-environment overrides for the umbrella chart
+gitops/                         Argo CD AppProject, OCI repository and ApplicationSet
+scripts/publish-charts.sh       package all charts in dependency order and push to an OCI registry
 apps/                           the two sample services and their Dockerfiles
 tests/run-tests.sh              lint, render and guardrail tests
-.github/workflows/charts.yml    CI: tests, Kubernetes schema validation, kind install with helm test
+docs/                           the learning guide, and the solution to its exercise
+Makefile                        shortcuts: make help
+.github/workflows/charts.yml    CI: tests, kubeconform, kind install with helm test,
+                                upgrade and rollback; publish to ghcr.io on v* tags
 ```
 
 ## How onboarding works
@@ -52,34 +59,57 @@ Secure defaults in every rendered workload: `seccompProfile: RuntimeDefault`, no
 
 `environments/dev.yaml` keeps a small footprint and local images. `environments/prod.yaml` sets a private image registry globally, autoscaling, larger disruption budgets, TLS ingress and secrets from an existing Secret. Global values (`environment`, `imageRegistry`, `partOf`) flow from the umbrella chart down to every service.
 
+## Published charts
+
+Version tags publish every chart to GitHub Container Registry:
+
+```bash
+helm show chart oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.0
+helm install platform oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.0 \
+  -n platform-sandbox --create-namespace -f environments/dev.yaml
+```
+
+## GitOps
+
+`gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
+
 ## Run it
 
 ```bash
-./tests/run-tests.sh                                   # 33 checks: lint, renders, guardrails
+./tests/run-tests.sh                                   # 34 checks: lint, renders, guardrails
 
 # local cluster (minikube shown)
 minikube image build --all -t backend-api:1.0.0 apps/backend-api
 minikube image build --all -t node-api:1.0.0 apps/node-api
-helm dependency build charts/platform
-helm upgrade --install platform charts/platform -n platform-dev --create-namespace \
+make deps                                              # services first, then the umbrella (not recursive)
+helm upgrade --install platform charts/platform -n platform-sandbox --create-namespace \
   -f environments/dev.yaml --wait
 
-helm test platform -n platform-dev                     # HTTP check against each service
-kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n platform-dev
+helm test platform -n platform-sandbox                     # HTTP check against each service
+kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n platform-sandbox
 ```
+
+The same steps as shortcuts: `make images install verify` (installs into `platform-sandbox`).
 
 ## Verified
 
 On a 2-node minikube cluster (Kubernetes v1.37.4, Helm v4.3.3), 30 December 2026:
 
-- all 33 chart tests pass
+- all 34 chart tests pass
 - install: 4 pods ready, spread across both nodes, PodDisruptionBudgets and NetworkPolicies created
 - `helm test`: both services answer their health check over HTTP
 - pods run as UID 10001 with a read-only root filesystem (writing to `/` fails, `/tmp` works)
 - upgrade with a config change rolls the pods; `helm rollback` restores the previous config
 - an upgrade with `image.tag=latest` is refused, and the release history is unchanged
 
-CI repeats the tests on every push, validates the rendered manifests with kubeconform and installs the charts on a kind cluster.
+Also verified:
+
+- `v0.1.0` published to `ghcr.io/nicanorkyamba/charts` by CI, and pullable anonymously
+- Argo CD deploys chart `0.1.0` with values from git: Synced and Healthy
+- self-heal: a manual scale to 5 replicas was reverted to 2 within seconds; a deleted ConfigMap was recreated
+- a values change pushed to git (node-api to 3 replicas in dev) rolled out with no manual step
+
+CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
 
 ## Licence
 

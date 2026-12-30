@@ -1,0 +1,137 @@
+# 9. GitOps with Argo CD
+
+## The idea
+
+With GitOps, git (plus the registry) is the only record of what should be running. Nobody runs `helm upgrade` against production. A controller in the cluster, Argo CD, compares what git says with what is live and makes the cluster match:
+
+- **sync**: apply what git says
+- **self-heal**: undo changes made directly on the cluster
+- **prune**: delete objects that are no longer in git
+
+Every change is a commit: reviewed, traceable and reversible with `git revert`.
+
+## How Argo CD uses Helm
+
+Argo CD does not run `helm install`. It runs `helm template` with your values, then applies the output itself and tracks every object. So:
+
+- there are **no Helm release Secrets** in an Argo CD-managed namespace (`kubectl get secrets -n platform-dev -l owner=helm` finds none) and `helm list` shows nothing there
+- `helm rollback` does not apply; you roll back by changing git (or the pinned chart version)
+- Helm **test hooks are not run** by Argo CD; run your checks in the pipeline, or as Argo CD `PostSync` hooks
+
+## The manifests in `gitops/`
+
+### `project.yaml`: the AppProject
+
+```yaml
+spec:
+  sourceRepos:
+    - https://github.com/NICANORKYAMBA/helm-platform-charts.git   # values
+    - ghcr.io/nicanorkyamba/charts                               # published charts
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: platform-*
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist: [ConfigMap, Service, ServiceAccount, Deployment, HPA, PDB, NetworkPolicy, Ingress]
+```
+
+A project is the security boundary. Applications in `platform` can only come from these two sources, only deploy into `platform-*` namespaces, can create no cluster-wide objects (no ClusterRoles, no CRDs) and only the listed kinds. A mistake or a malicious commit cannot, for example, create a ClusterRoleBinding.
+
+### `repository.yaml`: the chart registry
+
+Registers `ghcr.io/nicanorkyamba/charts` as a Helm OCI repository. It is public, so there are no credentials. For a private registry like Harbor, add a username and password (a robot account) from your secrets store.
+
+### `applicationset.yaml`: one Application per environment
+
+```yaml
+generators:
+  - list:
+      elements:
+        - env: dev
+          chartVersion: 0.1.0
+          autoSync: true
+template:
+  spec:
+    sources:
+      - repoURL: ghcr.io/nicanorkyamba/charts
+        chart: platform
+        targetRevision: "{{ .chartVersion }}"
+        helm:
+          valueFiles:
+            - "$values/environments/{{ .env }}.yaml"
+      - repoURL: https://github.com/NICANORKYAMBA/helm-platform-charts.git
+        targetRevision: main
+        ref: values
+```
+
+- The **list generator** produces one Application per element: `platform-dev` now; `platform-prod` when the commented element is enabled.
+- **Two sources** (multi-source): the chart is a **pinned published version** from the registry; the values come from git (`ref: values` makes `$values` point at the repository root).
+- **Promotion** is a one-line change: set `chartVersion: 0.2.0` for dev, check it, then for prod.
+- `templatePatch` turns on `automated` sync with `prune` and `selfHeal` only where `autoSync: true`. Production stays manual, so a person presses Sync inside an agreed change window. Argo CD also supports **sync windows** on the AppProject, to forbid syncs at busy hours.
+
+### Why the chart comes from the registry, not the git folder
+
+The first version pointed Argo CD at `charts/platform` in git. It failed:
+
+```
+template: no template "platform-lib.test" associated with template "gotpl"
+```
+
+Argo CD built the umbrella's dependencies, but that build is not recursive (chapter 5): the service charts were packaged without the library inside them. The published package already contains the full tree, and it is a fixed, tested version. Deploying packages is the more reliable design anyway: what was tested in CI is exactly what runs.
+
+## Run it
+
+```bash
+helm repo add argo https://argoproj.github.io/argo-helm
+helm upgrade --install argocd argo/argo-cd -n argocd --create-namespace \
+  --set dex.enabled=false --set notifications.enabled=false --wait
+kubectl apply -f gitops/repository.yaml -f gitops/project.yaml -f gitops/applicationset.yaml
+
+kubectl get applications -n argocd
+kubectl get application platform-dev -n argocd \
+  -o jsonpath='{.status.sync.status}/{.status.health.status} {.status.sync.revisions}{"\n"}'
+# Synced/Healthy ["0.1.0","<git commit>"]
+```
+
+The revisions show exactly what is deployed: chart `0.1.0` and the git commit of the values.
+
+The web UI:
+
+```bash
+kubectl port-forward svc/argocd-server -n argocd 8080:443
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+# open https://localhost:8080, user admin
+```
+
+## See self-heal and sync for yourself
+
+These were run while building the repository:
+
+```bash
+# Self-heal: a manual change is undone
+kubectl scale deploy platform-backend-api -n platform-dev --replicas=5
+kubectl get deploy platform-backend-api -n platform-dev     # back to 2 within seconds
+
+# A deleted object comes back
+kubectl delete configmap platform-backend-api -n platform-dev
+kubectl get configmap platform-backend-api -n platform-dev
+
+# A git change reaches the cluster: node-api in dev went from 2 to 3 replicas
+# by editing environments/dev.yaml and pushing, with no kubectl or helm command
+```
+
+## Connecting the rest of a delivery pipeline
+
+```
+developer push -> CI: build image, scan (Trivy), push image with a commit-SHA tag
+               -> image tag written to git (Argo CD Image Updater, or CI commits it)
+               -> Argo CD syncs the new values
+chart change   -> CI: chart tests, kind install, publish new chart version on a v* tag
+               -> chartVersion bumped per environment in the ApplicationSet
+```
+
+## Check yourself
+
+1. Why does `helm list -n platform-dev` show nothing?
+2. How do you roll back an Argo CD-managed environment?
+3. What stops an Application in the `platform` project from creating a ClusterRole?
+4. Why is production `autoSync: false`?

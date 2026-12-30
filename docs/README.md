@@ -1,0 +1,53 @@
+# Learning guide
+
+This guide teaches everything in the repository, from Helm basics to deploying published charts with Argo CD. Work through it in order. Each chapter ends with commands to run, so you see every idea working on a real cluster, not just on the page.
+
+| # | Chapter | You will be able to |
+|---|---|---|
+| 1 | [Helm in 15 minutes](01-helm-basics.md) | explain charts, releases, values and how Helm turns them into Kubernetes objects |
+| 2 | [The template language](02-template-language.md) | read every line of the templates in this repo |
+| 3 | [The library chart, line by line](03-library-chart.md) | explain why a library chart exists and how `platform-lib` works |
+| 4 | [Service charts and the values contract](04-service-charts.md) | onboard a service by writing values, not templates |
+| 5 | [Dependencies, subcharts and the umbrella chart](05-dependencies-and-umbrella.md) | use `dependencies`, `condition`, `global` and value scoping |
+| 6 | [Guardrails: schema and template checks](06-guardrails.md) | explain how bad releases are refused before they reach the cluster |
+| 7 | [Release lifecycle: install, test, upgrade, roll back](07-release-lifecycle.md) | run and verify a release end to end |
+| 8 | [Packaging and OCI registries](08-packaging-and-registries.md) | version, package and publish charts (GHCR, Harbor, ECR) |
+| 9 | [GitOps with Argo CD](09-gitops-with-argo-cd.md) | deploy pinned chart versions with an ApplicationSet, self-heal and prune |
+| 10 | [Exercise: onboard a new service](10-exercise-onboard-a-service.md) | add a third service yourself, with a tested solution to check against |
+| 11 | [Troubleshooting](11-troubleshooting.md) | read the common Helm and Argo CD errors and fix them |
+| 12 | [Interview preparation](12-interview-prep.md) | answer the questions a platform or DevSecOps interviewer will ask |
+
+## Before you start
+
+You need a cluster and the tools used throughout:
+
+```bash
+minikube start                 # a 2-node cluster is used in the examples
+helm version --short           # v4.3.x
+kubectl version --client
+make help                      # the shortcuts used in this guide
+```
+
+Build the two sample images inside the cluster once:
+
+```bash
+make images
+```
+
+## How the pieces fit
+
+```
+                 schema/service-values.schema.json   (one values contract)
+                              | copied into
+                              v
+ charts/platform-lib  --->  charts/backend-api  --->  charts/platform  --->  environments/dev.yaml
+ (library: templates)       charts/node-api           (umbrella)            environments/prod.yaml
+                            (services: values)              |
+                                                            | helm package + push (CI, on tags)
+                                                            v
+                                               ghcr.io/nicanorkyamba/charts/platform:0.1.0
+                                                            |
+                                                            | Argo CD ApplicationSet (gitops/)
+                                                            v
+                                                  namespace platform-dev
+```

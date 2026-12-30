@@ -4,3 +4,5 @@ charts/*/Chart.lock
 *.tgz
 kubeconform
 /dist/
+docs/solutions/*/charts/
+docs/solutions/*/Chart.lock

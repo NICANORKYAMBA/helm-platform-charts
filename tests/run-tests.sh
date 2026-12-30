@@ -38,6 +38,11 @@ for env in dev prod; do
   if helm lint charts/platform -f "environments/$env.yaml" >/dev/null 2>&1; then ok "platform lints with $env values"; else bad "platform lint ($env)"; fi
 done
 
+echo "== Exercise solution stays valid"
+if helm dependency build docs/solutions/web >/dev/null 2>&1 && helm lint docs/solutions/web >/dev/null 2>&1 && helm template t docs/solutions/web >/dev/null 2>&1; then
+  ok "docs/solutions/web lints and renders"
+else bad "docs/solutions/web no longer lints or renders"; fi
+
 echo "== Renders"
 expect_render "backend-api renders with defaults" backend-api
 expect_render "node-api renders with defaults" node-api

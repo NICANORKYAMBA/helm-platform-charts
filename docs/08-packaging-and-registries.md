@@ -1,0 +1,85 @@
+# 8. Packaging and OCI registries
+
+## From folder to package
+
+`helm package charts/platform` produces `platform-0.1.0.tgz`: the chart folder, its built dependencies (nested, all the way down) and nothing else. That file is what gets versioned, published and deployed.
+
+```bash
+make deps
+helm package charts/platform -d /tmp/pkg
+tar tzf /tmp/pkg/platform-0.1.0.tgz | grep Chart.yaml
+# platform/Chart.yaml
+# platform/charts/backend-api/Chart.yaml
+# platform/charts/backend-api/charts/platform-lib/Chart.yaml
+# platform/charts/node-api/Chart.yaml
+# platform/charts/node-api/charts/platform-lib/Chart.yaml
+```
+
+Because the package carries its whole tree, a deployment from a package does not depend on how anyone's local `charts/` folders look. That is why Argo CD deploys the package (chapter 9).
+
+## Versioning
+
+- A published version is **immutable**. Never push different content as the same version; bump instead.
+- Follow semantic versioning for the chart `version`: patch (`0.1.1`) for fixes, minor (`0.2.0`) for new features that keep values compatible, major (`1.0.0`) for changes that need values to change.
+- When the library changes, bump it, then bump every chart that depends on it, so each release records exactly which library it was built with.
+
+## OCI registries
+
+Helm 3.8 and later store charts in **OCI registries**, the same registries that store container images. A chart is pushed and pulled like an image:
+
+```bash
+helm push platform-0.1.0.tgz oci://ghcr.io/nicanorkyamba/charts
+helm pull oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.0
+helm show values oci://ghcr.io/nicanorkyamba/charts/backend-api --version 0.1.0
+helm install platform oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.0 -n platform-sandbox --create-namespace -f environments/dev.yaml
+```
+
+Any OCI registry works: GitHub Container Registry, Amazon ECR, Azure Container Registry, Google Artifact Registry, Docker Hub and **Harbor**.
+
+## `scripts/publish-charts.sh`
+
+```bash
+scripts/publish-charts.sh oci://ghcr.io/<owner>/charts
+scripts/publish-charts.sh oci://localhost:5001/charts --plain-http     # local test registry
+```
+
+It packages in dependency order (library, services, umbrella) and pushes each one. One bug fixed while writing it is worth remembering: finding the package with the glob `platform-*.tgz` also matched `platform-lib-0.1.0.tgz`, so two files were pushed at once and the push failed. The script now uses the exact path that `helm package` prints.
+
+Try it against a throwaway registry:
+
+```bash
+make publish-local                # starts registry:2 on port 5001, pushes all four charts, removes it
+```
+
+## Publishing from CI
+
+The `publish` job in `.github/workflows/charts.yml` runs only on tags that start with `v`, and only after the test and deploy jobs pass:
+
+```bash
+git tag -a v0.2.0 -m "v0.2.0: ..."     # after bumping chart versions to 0.2.0
+git push origin v0.2.0
+```
+
+It logs in to `ghcr.io` with the workflow's own short-lived `GITHUB_TOKEN` (permission `packages: write`), so no registry password is stored anywhere. `v0.1.0` was published this way; the packages are public at `ghcr.io/nicanorkyamba/charts`.
+
+## How this maps to Harbor
+
+Harbor is an open-source registry many companies run themselves. Everything above works the same against it (`helm push ... oci://harbor.example.com/platform`). What Harbor adds, and how a platform team typically uses it:
+
+| Harbor feature | Use |
+|---|---|
+| projects with role-based access | one project per team or per stage, developers can pull, only CI can push |
+| robot accounts | the credential CI uses to push, scoped to one project, instead of a person's account |
+| vulnerability scanning (Trivy) | scan images on push, block pulls of images with critical vulnerabilities |
+| tag immutability rules | refuse overwriting a pushed version |
+| retention policies | delete old development tags automatically |
+| replication | copy approved artifacts between registries, for example to a DR site |
+| signatures (Cosign or Notation) | only deploy artifacts signed by CI |
+
+This repository does not run Harbor; GHCR plays its part. The commands and the chart side are identical.
+
+## Check yourself
+
+1. Why must a published chart version never be overwritten?
+2. The library chart gets a security fix. Which charts need new versions?
+3. What does CI use to authenticate to GHCR, and why is that better than a stored password?
