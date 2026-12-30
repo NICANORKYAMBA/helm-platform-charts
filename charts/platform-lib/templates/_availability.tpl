@@ -65,5 +65,20 @@ spec:
       ports:
         - port: http
           protocol: TCP
+    {{- /* dig, not .Values.monitoring.enabled: charts written for platform-lib 0.2 have no monitoring key */}}
+    {{- $mon := .Values.monitoring | default dict }}
+    {{- if dig "enabled" false $mon }}
+    # the platform's Prometheus pods only, not everything in their namespace (docs/17)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ dig "prometheusNamespace" "monitoring" $mon }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: http
+          protocol: TCP
+    {{- end }}
 {{- end -}}
 {{- end -}}

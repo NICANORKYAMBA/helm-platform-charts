@@ -31,10 +31,13 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: platform-*
   clusterResourceWhitelist: []
-  namespaceResourceWhitelist: [ConfigMap, Service, ServiceAccount, Deployment, HPA, PDB, NetworkPolicy, Ingress]
+  namespaceResourceWhitelist: [ConfigMap, Service, ServiceAccount, Deployment, HPA, PDB, NetworkPolicy, Ingress,
+                               ExternalSecret, ServiceMonitor, PrometheusRule]
 ```
 
 A project is the security boundary. Applications in `platform` can only come from these two sources, only deploy into `platform-*` namespaces, can create no cluster-wide objects (no ClusterRoles, no CRDs) and only the listed kinds. A mistake or a malicious commit cannot, for example, create a ClusterRoleBinding.
+
+The last three were added later. An application may ask for secrets (`ExternalSecret`, chapter 15) but not choose where they come from. It may be scraped and declare its SLOs (`ServiceMonitor`, `PrometheusRule`, chapter 17), but the Prometheus that reads them belongs to the platform. Without those entries, Argo CD would refuse to sync a chart with monitoring turned on: the AppProject is checked before anything is applied.
 
 ### `repository.yaml`: the chart registry
 

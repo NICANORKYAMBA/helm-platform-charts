@@ -52,7 +52,7 @@ expect_render "platform renders with node-api switched off" platform --set node-
 
 echo "== Rendered output"
 prod=$(helm template t charts/platform -f environments/prod.yaml)
-grep -q 'image: "registry.example.com/platform/backend-api:1.0.1"' <<<"$prod" && ok "global image registry reaches subcharts" || bad "global image registry not applied"
+grep -q 'image: "registry.example.com/platform/backend-api:1.1.0"' <<<"$prod" && ok "global image registry reaches subcharts" || bad "global image registry not applied"
 grep -q 'environment: prod' <<<"$prod" && ok "global environment label reaches subcharts" || bad "environment label missing"
 [ "$(grep -c '^kind: HorizontalPodAutoscaler' <<<"$prod")" = 2 ] && ok "prod autoscales both services" || bad "expected 2 HPAs in prod"
 ! grep -q '^  replicas:' <<<"$prod" && ok "fixed replica count dropped when autoscaling" || bad "replicas set alongside HPA"
@@ -88,6 +88,31 @@ es=$(helm template t charts/backend-api --set externalSecret.enabled=true --set 
 if grep -q '^kind: ExternalSecret' <<<"$es" && grep -q 'key: platform/dev/backend-api' <<<"$es"; then ok "ExternalSecret renders with the store path"; else bad "ExternalSecret not rendered"; fi
 if [ "$(grep -A1 'secretRef:' <<<"$es" | grep -c 'name: t-backend-api')" = 1 ]; then ok "Deployment loads the Secret the ExternalSecret creates"; else bad "Deployment secretRef does not match the ExternalSecret target"; fi
 if ! helm template t charts/backend-api | grep -q 'kind: ExternalSecret'; then ok "no ExternalSecret unless enabled"; else bad "ExternalSecret rendered by default"; fi
+
+echo "== Private registry pull secrets"
+expect_reject "pull secret name that is not a DNS name" "/imagePullSecrets/0/name" backend-api --set 'imagePullSecrets[0].name=Harbor_Pull'
+! grep -q imagePullSecrets <<<"$(helm template t charts/platform)" && ok "no imagePullSecrets unless asked for" || bad "imagePullSecrets rendered by default"
+ps=$(helm template t charts/platform --set 'global.imagePullSecrets[0].name=harbor-pull' --set 'node-api.imagePullSecrets[0].name=harbor-pull' --set 'node-api.imagePullSecrets[1].name=extra')
+[ "$(grep -c -- '- name: harbor-pull' <<<"$ps")" = 2 ] && [ "$(grep -c -- '- name: extra' <<<"$ps")" = 1 ] && ok "global pull secret reaches every service, duplicates dropped" || bad "pull secrets not merged"
+
+echo "== Monitoring and SLOs (docs/17)"
+mon=(--set monitoring.enabled=true --set monitoring.slo.enabled=true)
+expect_reject "availability objective of 100% (no budget to alert on)" "/monitoring/slo/availability" backend-api "${mon[@]}" --set monitoring.slo.availability=100
+expect_reject "availability objective below 90%"   "/monitoring/slo/availability"      backend-api "${mon[@]}" --set monitoring.slo.availability=80
+expect_reject "latency threshold of zero"          "/monitoring/slo/latency/threshold" node-api    "${mon[@]}" --set monitoring.slo.latency.threshold=0
+expect_reject "scrape interval not a duration"     "/monitoring/interval"              node-api    --set monitoring.enabled=true --set monitoring.interval=often
+expect_reject "metrics path without leading slash" "/monitoring/path"                  backend-api --set monitoring.enabled=true --set monitoring.path=metrics
+expect_reject "typo in an SLO key"                 "additional properties 'availabilty' not allowed" backend-api "${mon[@]}" --set monitoring.slo.availabilty=99
+off=$(helm template t charts/backend-api)
+! grep -qE '^kind: (ServiceMonitor|PrometheusRule)' <<<"$off" && ok "no ServiceMonitor or PrometheusRule unless enabled" || bad "monitoring objects rendered by default"
+sm=$(helm template t charts/backend-api --set monitoring.enabled=true)
+grep -q '^kind: ServiceMonitor' <<<"$sm" && ! grep -q '^kind: PrometheusRule' <<<"$sm" && ok "monitoring alone adds a ServiceMonitor, SLO rules are a separate switch" || bad "monitoring.enabled rendered the wrong objects"
+grep -q 'app.kubernetes.io/name: prometheus' <<<"$sm" && ok "NetworkPolicy admits the platform Prometheus when monitoring is on" || bad "Prometheus not admitted by the NetworkPolicy"
+! grep -q 'app.kubernetes.io/name: prometheus' <<<"$off" && ok "NetworkPolicy admits no Prometheus when monitoring is off" || bad "Prometheus admitted with monitoring off"
+rules=$(helm template t charts/backend-api -n team-a "${mon[@]}")
+[ "$(grep -c 'alert: SLOErrorBudgetBurn' <<<"$rules")" = 4 ] && ok "two SLOs, two burn-rate alerts each" || bad "expected 4 SLO alerts"
+! grep -E 'slo:sli_error:ratio_rate[0-9a-z]+\{' <<<"$rules" | grep -vq 'namespace="team-a"' && ok "every SLO alert selects its own namespace" || bad "an SLO alert ignores the namespace"
+grep -q 'le="1.0"' <<<"$(helm template t charts/backend-api "${mon[@]}" --set monitoring.slo.latency.threshold=1)" && ok "whole-number latency threshold matches Prometheus 3's le=\"1.0\"" || bad "le not normalised"
 
 echo
 echo "Passed: $pass  Failed: $fail"

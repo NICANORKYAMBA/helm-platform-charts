@@ -1,0 +1,601 @@
+# Grafana dashboard for every service with SLOs (docs/17). The Grafana sidecar loads ConfigMaps
+# labelled grafana_dashboard=1 from any namespace. Apply: kubectl apply -f cluster/monitoring/dashboards/
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-slo-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  platform-slo.json: |
+    {
+     "uid": "platform-slo",
+     "title": "Platform / Service SLOs",
+     "tags": [
+      "slo",
+      "platform"
+     ],
+     "timezone": "browser",
+     "schemaVersion": 39,
+     "version": 1,
+     "refresh": "30s",
+     "time": {
+      "from": "now-6h",
+      "to": "now"
+     },
+     "templating": {
+      "list": [
+       {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {}
+       },
+       {
+        "name": "namespace",
+        "type": "query",
+        "datasource": {
+         "type": "prometheus",
+         "uid": "${datasource}"
+        },
+        "query": "label_values(slo:objective:ratio, namespace)",
+        "refresh": 2,
+        "current": {}
+       },
+       {
+        "name": "service",
+        "type": "query",
+        "datasource": {
+         "type": "prometheus",
+         "uid": "${datasource}"
+        },
+        "query": "label_values(slo:objective:ratio{namespace=\"$namespace\"}, service)",
+        "refresh": 2,
+        "current": {}
+       },
+       {
+        "name": "slo",
+        "type": "custom",
+        "query": "availability,latency",
+        "current": {
+         "text": "availability",
+         "value": "availability"
+        },
+        "options": [
+         {
+          "text": "availability",
+          "value": "availability",
+          "selected": true
+         },
+         {
+          "text": "latency",
+          "value": "latency",
+          "selected": false
+         }
+        ]
+       }
+      ]
+     },
+     "panels": [
+      {
+       "id": 1,
+       "type": "stat",
+       "title": "Objective",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"}",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         },
+         "instant": true
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "decimals": 2,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "blue",
+            "value": null
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 2,
+       "type": "stat",
+       "title": "Good requests, last 3 days",
+       "description": "Prometheus keeps 3 days here, so this is the longest window the lab can show. A 30-day SLO needs 30 days of data (long-term storage such as Thanos or Mimir).",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 5,
+        "h": 4
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "1 - slo:sli_error:ratio_rate3d{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"}",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         },
+         "instant": true
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "decimals": 2,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "red",
+            "value": null
+           },
+           {
+            "color": "green",
+            "value": 0.995
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 3,
+       "type": "stat",
+       "title": "Error budget left (3-day view)",
+       "description": "1 = untouched, 0 = spent, below 0 = overspent.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 9,
+        "y": 0,
+        "w": 5,
+        "h": 4
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "1 - slo:sli_error:ratio_rate3d{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"} / (1 - slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"})",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         },
+         "instant": true
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percentunit",
+         "decimals": 2,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "red",
+            "value": null
+           },
+           {
+            "color": "orange",
+            "value": 0.25
+           },
+           {
+            "color": "green",
+            "value": 0.5
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 4,
+       "type": "stat",
+       "title": "Burn rate, last hour",
+       "description": "1 = spending exactly the budget. 14.4 over 1h (with 5m confirming) pages.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 14,
+        "y": 0,
+        "w": 5,
+        "h": 4
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "slo:sli_error:ratio_rate1h{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"} / (1 - slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"})",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         },
+         "instant": true
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "unit": "none",
+         "decimals": 2,
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "orange",
+            "value": 1
+           },
+           {
+            "color": "red",
+            "value": 14.4
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 5,
+       "type": "stat",
+       "title": "SLO alerts firing",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 4
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "count(ALERTS{alertstate=\"firing\",alertname=~\"SLOErrorBudgetBurn.*\",slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"}) or vector(0)",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         },
+         "instant": true
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 1
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "reduceOptions": {
+         "calcs": [
+          "lastNotNull"
+         ]
+        },
+        "colorMode": "background",
+        "graphMode": "none"
+       }
+      },
+      {
+       "id": 6,
+       "type": "timeseries",
+       "title": "Burn rate by window (page above 14.4 and 6, ticket above 3 and 1)",
+       "description": "Each line is how many times faster than allowed the budget is being spent, over that window. Alerts need a long AND a short window above the same line.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "slo:sli_error:ratio_rate5m{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"} / (1 - slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"})",
+         "legendFormat": "5m",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        },
+        {
+         "refId": "B",
+         "expr": "slo:sli_error:ratio_rate30m{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"} / (1 - slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"})",
+         "legendFormat": "30m",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        },
+        {
+         "refId": "C",
+         "expr": "slo:sli_error:ratio_rate1h{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"} / (1 - slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"})",
+         "legendFormat": "1h",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        },
+        {
+         "refId": "D",
+         "expr": "slo:sli_error:ratio_rate6h{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"} / (1 - slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"})",
+         "legendFormat": "6h",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        },
+        {
+         "refId": "E",
+         "expr": "slo:sli_error:ratio_rate1d{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"} / (1 - slo:objective:ratio{slo=\"$slo\",service=\"$service\",namespace=\"$namespace\"})",
+         "legendFormat": "1d",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "unit": "none",
+         "custom": {
+          "thresholdsStyle": {
+           "mode": "line"
+          }
+         },
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "orange",
+            "value": 1
+           },
+           {
+            "color": "red",
+            "value": 6
+           },
+           {
+            "color": "dark-red",
+            "value": 14.4
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 7,
+       "type": "timeseries",
+       "title": "Requests per second by status code",
+       "description": "",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "sum by (code) (rate(http_requests_total{service=\"$service\",namespace=\"$namespace\",route!~\"/health|/ready|/metrics\"}[5m]))",
+         "legendFormat": "{{code}}",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "unit": "reqps",
+         "custom": {
+          "thresholdsStyle": {
+           "mode": "off"
+          }
+         },
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      },
+      {
+       "id": 8,
+       "type": "timeseries",
+       "title": "Latency (p50, p95, p99)",
+       "description": "From the histogram buckets, so values between buckets are estimates. The red line is the latency SLO threshold.",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\",namespace=\"$namespace\",route!~\"/health|/ready|/metrics\"}[5m])))",
+         "legendFormat": "p50",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        },
+        {
+         "refId": "B",
+         "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\",namespace=\"$namespace\",route!~\"/health|/ready|/metrics\"}[5m])))",
+         "legendFormat": "p95",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        },
+        {
+         "refId": "C",
+         "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\",namespace=\"$namespace\",route!~\"/health|/ready|/metrics\"}[5m])))",
+         "legendFormat": "p99",
+         "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+         }
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "unit": "s",
+         "custom": {
+          "thresholdsStyle": {
+           "mode": "line"
+          }
+         },
+         "thresholds": {
+          "mode": "absolute",
+          "steps": [
+           {
+            "color": "green",
+            "value": null
+           },
+           {
+            "color": "red",
+            "value": 0.3
+           }
+          ]
+         }
+        },
+        "overrides": []
+       },
+       "options": {
+        "legend": {
+         "displayMode": "list",
+         "placement": "bottom"
+        },
+        "tooltip": {
+         "mode": "multi"
+        }
+       }
+      }
+     ]
+    }

@@ -22,6 +22,7 @@ charts/platform-lib/templates/
   _service.tpl       Service, ServiceAccount, ConfigMap
   _ingress.tpl       TLS-only Ingress
   _availability.tpl  HPA, PodDisruptionBudget, NetworkPolicy
+  _monitoring.tpl    ServiceMonitor, SLO recording rules and burn-rate alerts (chapter 17)
   _test.tpl          the helm test Pod
 ```
 
@@ -77,6 +78,7 @@ Returns the umbrella chart's `global` values as YAML text, or an empty map when 
 ```
 
 - A registry set once in the umbrella chart (`global.imageRegistry`) overrides each service's own. That is how prod pulls from a private registry without touching the service charts.
+- Pull secrets work the same way: `global.imagePullSecrets` from the umbrella, plus the service's own `imagePullSecrets`, merged without duplicates (`platform-lib.imagePullSecretNames`). They name Secrets that already exist in the namespace; credentials never go through values.
 - The tag must be set and must not be `latest`. A floating tag means two pods of the same release can run different code, and you cannot tell from the release which code is running.
 
 ## `_deployment.tpl`
@@ -119,6 +121,18 @@ Values give `path` plus timing fields. The helper turns `path` into an `httpGet`
 - **HPA** (`autoscaling/v2`) scales on CPU utilisation.
 - **PodDisruptionBudget** renders only with more than one replica or with autoscaling. A PDB of `minAvailable: 1` on a single replica would block node drains forever.
 - **NetworkPolicy** admits traffic to the `http` port only from pods in the same namespace, plus any namespace listed in `networkPolicy.allowNamespaces`, such as the ingress controller's. It takes effect only on clusters whose network plugin enforces policies (Calico and Cilium do; minikube's default does not).
+
+## `_monitoring.tpl`
+
+Renders a ServiceMonitor when `monitoring.enabled`, and a PrometheusRule with the SLO recording rules and burn-rate alerts when `monitoring.slo.enabled` too. When monitoring is on, `_availability.tpl` also admits Prometheus to the `http` port. [Chapter 17](17-observability-and-slos.md) explains the rules.
+
+**Adding a key without breaking older charts.** Every service chart depends on the library, and not all of them will have the new `monitoring` key in their values. `.Values.monitoring.enabled` on a chart without it fails with `nil pointer evaluating interface {}.enabled`. That happened here, to the exercise solution in `docs/solutions/web`. The library reads new keys with a default instead:
+
+```yaml
+{{- if dig "enabled" false (.Values.monitoring | default dict) }}
+```
+
+New features in a shared library are optional and off by default, and CI renders every chart that depends on it.
 
 ## `_test.tpl`
 

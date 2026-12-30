@@ -1,0 +1,7 @@
+# The objectives the SLO tests are written for (tests/slo-tests.sh)
+monitoring:
+  enabled: true
+  slo:
+    enabled: true
+    availability: 99.5
+    latency: {threshold: 0.3, target: 99}
