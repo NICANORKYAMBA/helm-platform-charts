@@ -116,7 +116,7 @@ cosign sign --yes ghcr.io/nicanorkyamba/helm-platform-charts/node-api@sha256:...
 
 There is no private key to store, rotate or leak:
 
-1. The job gets a short-lived **OIDC token** from GitHub (`id-token: write`). It says "this is workflow `charts.yml` of repo X, running for tag `v0.1.2`".
+1. The job gets a short-lived **OIDC token** from GitHub (`id-token: write`). It says "this is workflow `charts.yml` of repo X, running for tag `v0.1.3`".
 2. Sigstore's **Fulcio** issues a certificate valid for about 10 minutes, with that identity inside it.
 3. Cosign signs the digest, and the signature is recorded in **Rekor**, a public, append-only transparency log. A signature made with a stolen token would show up there.
 
@@ -185,24 +185,59 @@ The scanner and the signer are code too:
 * **Base images pinned by digest** in the Dockerfiles, so a rebuild uses exactly what was scanned.
 * **Immutable versions:** `publish-charts.sh` and `publish-images` skip any version already in the registry. `helm package` embeds timestamps, so re-pushing an unchanged chart would give the same version a new digest and break every signature and pin that referred to it. The first release with signing skips `platform-lib 0.1.0`, which was published before signing existed, so the `verify` job reports it as a notice instead of failing.
 
-## 6. What went wrong on the first release, and the fix
+## 6. What went wrong on the first releases, and the fix
 
-The first release tag, `v0.1.1`, failed, and the failure exposed a design flaw worth remembering.
+Two release tags failed before a release went through. Both failures are written up here, because the way they were investigated matters as much as the fix.
 
-1. `node-api`'s push was **denied** by GHCR. A package called `node-api` already existed in the account from earlier, unrelated work, and it wasn't linked to this repository, so the workflow's token couldn't write to it.
-2. GitHub then cancelled the other matrix job, `backend-api`, **after its push and before its signing step**. An unsigned `backend-api:1.0.1` was left in the registry.
+### 6.1 `v0.1.1`: a half-finished release
+
+1. The `node-api` push was **denied** by GHCR.
+2. GitHub then cancelled the other matrix job, `backend-api`, **after its push and before its signing step**. That left an unsigned `backend-api:1.0.1` in the registry.
 3. The "skip versions that already exist" rule would have skipped that image on every later run, so it would **never have been signed**.
 
-Push and sign are two steps, so there is always a moment when an image is published but not yet signed. The fixes:
+Push and sign are two separate steps, so there is always a moment when an image is published but not yet signed. The fixes:
 
 | Fix | Why |
 |---|---|
-| An existing tag is skipped only if `cosign verify` shows **this workflow's** signature; otherwise the job fails | fail closed: an unsigned image under your name might be a half-finished run, a manual push or an attacker, and a person must decide |
-| `fail-fast: false` on the publish matrix | one app's failure no longer cancels the other mid-release |
-| Images are named `ghcr.io/<owner>/<repo>/<app>` | the package is linked to the repository and can't clash with another package of the same name |
-| The release became `v0.1.2`, and the `v0.1.1` tag was left where it was | a tag that was used for a release attempt is never moved or reused |
+| An existing tag is skipped only if `cosign verify` shows **this workflow's** signature. Otherwise the job fails | Fail closed. An unsigned image under your name might come from a half-finished run, a manual push or an attacker, and a person must decide which |
+| `fail-fast: false` on the publish matrix | One app's failure no longer cancels the other in the middle of a release |
+| Images are named `ghcr.io/<owner>/<repo>/<app>` | The package name says which repository owns it |
+| The tag is never moved or reused | A tag that was used for a release attempt stays where it is, so the next attempt gets a new version |
 
-The leftover unsigned image under the old name has to be deleted by hand (the workflow token is not allowed to delete packages). The other half of the answer is gap 2: once the cluster admits **only** images signed by this workflow, a stray unsigned image can't be deployed even if it exists.
+### 6.2 `v0.1.2`: a denial that could not be reproduced
+
+Both apps were denied under the new names. What the log showed:
+
+- the token had `packages: write`, and `docker login` succeeded;
+- every layer reached **Pushed**;
+- only the final step, writing the manifest (the tag), returned `denied`.
+
+The first theory was that an unrelated package with the same name blocked the push. **That was wrong.** The account's package list showed that both old packages were linked to this repository.
+
+Next, a throwaway workflow on a temporary branch tested each remaining difference, one at a time:
+
+| Test | Result |
+|---|---|
+| Push a pulled image, a built image with BuildKit attestations, and one without | all pushed |
+| Raw manifest `PUT` with `curl` to the exact name that had been denied | `201 Created` |
+| The real `apps/*` builds, with and without `--provenance=false --sbom=false`, including tag `1.0.1` | all pushed |
+| The same build, run from a tag with the release job's exact permissions (`id-token`, `attestations`) | pushed |
+
+None of the tests reproduced the denial: not the image format, the package name, the tag, the trigger or the permissions. The conclusion is that the denial was **registry-side state at that moment**, not anything in this repository. One likely cause is package records still being created or changed while the release ran. Two lessons:
+
+- Change one variable at a time, and write down the theories that turned out wrong. The first explanation in the `v0.1.2` commit message was one of them.
+- The fail-closed rules from 6.1 did their job. Neither failed run left an unsigned image behind.
+
+The next release attempt is `v0.1.3`, with the charts bumped to 0.1.3.
+
+### 6.3 Cleaning up by hand
+
+The workflow token is not allowed to delete packages. That is deliberate: a compromised pipeline should not be able to erase evidence. Some things therefore have to be removed by hand, in GitHub → Packages → package settings:
+
+- the unsigned `backend-api:1.0.1` and the empty `node-api` under the old names;
+- the `diag` package, and the `diag*` tags in the app packages, left by the investigation.
+
+The other half of the answer is gap 2, policy as code. Once the cluster admits **only** images signed by this workflow, a stray unsigned image can't be deployed even if it exists.
 
 ## 7. What this does not cover yet
 
@@ -221,7 +256,7 @@ trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed node-api:1
 trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed node-api:1.0.1   # clean
 # misconfigurations
 helm template platform charts/platform -f environments/prod.yaml > /tmp/prod.yaml && trivy config /tmp/prod.yaml
-# verify the published release (v0.1.2)
+# verify the published release (v0.1.3)
 cosign verify ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 \
   --certificate-identity-regexp '^https://github.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
