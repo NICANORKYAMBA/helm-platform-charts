@@ -36,10 +36,22 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        # pods/ephemeralcontainers too: `kubectl debug` adds a container through that subresource,
+        # and without it an unsigned debug image ran in a signed-only namespace (docs/18).
+        resources: [pods, pods/ephemeralcontainers]
     namespaceSelector:
       matchLabels:
         policy.platform/signed-images: required
+  # Same as require-signed-images.yaml: skip UPDATEs that change no image (docs/18).
+  matchConditions:
+    - name: create-or-image-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) ||
+        (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) !=
+        (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : []) ||
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : []) !=
+        (has(oldObject.spec.ephemeralContainers) ? oldObject.spec.ephemeralContainers.map(c, c.image) : [])
   autogen:
     podControllers:
       controllers: []
