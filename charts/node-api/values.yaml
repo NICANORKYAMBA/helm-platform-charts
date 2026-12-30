@@ -120,6 +120,10 @@ ingress:
 
 topologySpread:
   enabled: true
+  # DoNotSchedule: two replicas never share a node, so one node failure can't take the service
+  # down (it did with ScheduleAnyway: docs/19, finding 13). A replica that can't be placed stays
+  # Pending, which an alert sees; set ScheduleAnyway only where nodes are fewer than replicas.
+  whenUnsatisfiable: DoNotSchedule
 
 podAnnotations: {}
 nodeSelector: {}

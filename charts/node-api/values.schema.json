@@ -488,6 +488,10 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "whenUnsatisfiable": {
+          "description": "DoNotSchedule keeps replicas on different nodes; ScheduleAnyway only prefers it",
+          "enum": ["DoNotSchedule", "ScheduleAnyway"]
         }
       }
     },
