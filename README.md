@@ -57,15 +57,15 @@ Secure defaults in every rendered workload: `seccompProfile: RuntimeDefault`, no
 
 ## Environments
 
-`environments/dev.yaml` keeps a small footprint and local images. `environments/prod.yaml` sets a private image registry globally, autoscaling, larger disruption budgets, TLS ingress and secrets from an existing Secret. Global values (`environment`, `imageRegistry`, `partOf`) flow from the umbrella chart down to every service.
+`environments/dev.yaml` keeps a small footprint and runs the signed release images from GHCR (CI and `make install` override it to test local builds). `environments/prod.yaml` sets a private image registry globally, autoscaling, larger disruption budgets, TLS ingress and secrets from an existing Secret. Global values (`environment`, `imageRegistry`, `partOf`) flow from the umbrella chart down to every service.
 
 ## Published charts
 
 Version tags publish every chart to GitHub Container Registry:
 
 ```bash
-helm show chart oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.0
-helm install platform oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.0 \
+helm show chart oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.3
+helm install platform oci://ghcr.io/nicanorkyamba/charts/platform --version 0.1.3 \
   -n platform-sandbox --create-namespace -f environments/dev.yaml
 ```
 

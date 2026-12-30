@@ -84,8 +84,10 @@ jobs:
           helm dependency build charts/backend-api
           helm dependency build charts/node-api
           helm dependency build charts/platform
+          # dev.yaml points at the released images in GHCR; this job tests the images built above,
+          # so it clears the registry and uses the local ones loaded into kind
           helm upgrade --install platform charts/platform -n platform-dev --create-namespace \
-            -f environments/dev.yaml --wait --timeout 5m
+            -f environments/dev.yaml --set global.imageRegistry= --wait --timeout 5m
       - name: Verify
         run: |
           kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n platform-dev
@@ -93,7 +95,7 @@ jobs:
       - name: Upgrade and roll back
         run: |
           helm upgrade platform charts/platform -n platform-dev -f environments/dev.yaml \
-            --set backend-api.config.APP_ENV=staging --wait
+            --set global.imageRegistry= --set backend-api.config.APP_ENV=staging --wait
           test "$(kubectl exec -n platform-dev deploy/platform-backend-api -- printenv APP_ENV)" = staging
           helm rollback platform 1 -n platform-dev --wait
           test "$(kubectl exec -n platform-dev deploy/platform-backend-api -- printenv APP_ENV)" = development

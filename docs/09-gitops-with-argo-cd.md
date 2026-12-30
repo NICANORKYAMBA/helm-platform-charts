@@ -47,7 +47,7 @@ generators:
   - list:
       elements:
         - env: dev
-          chartVersion: 0.1.0
+          chartVersion: 0.1.3
           autoSync: true
 template:
   spec:
@@ -89,10 +89,10 @@ kubectl apply -f gitops/repository.yaml -f gitops/project.yaml -f gitops/applica
 kubectl get applications -n argocd
 kubectl get application platform-dev -n argocd \
   -o jsonpath='{.status.sync.status}/{.status.health.status} {.status.sync.revisions}{"\n"}'
-# Synced/Healthy ["0.1.0","<git commit>"]
+# Synced/Healthy ["0.1.3","<git commit>"]
 ```
 
-The revisions show exactly what is deployed: chart `0.1.0` and the git commit of the values.
+The revisions show exactly what is deployed: chart `0.1.3` and the git commit of the values.
 
 The web UI:
 
@@ -101,6 +101,26 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 # open https://localhost:8080, user admin
 ```
+
+## A promotion, step by step: dev from 0.1.0 to the signed 0.1.3
+
+Dev ran chart `0.1.0` with unsigned images built inside minikube. Moving it to the signed release changed two things:
+
+| What | Where it lives | How it reaches the cluster |
+|---|---|---|
+| `chartVersion: 0.1.3` | `gitops/applicationset.yaml` | `kubectl apply` by a person (the ApplicationSet isn't managed by Argo CD) |
+| `global.imageRegistry: ghcr.io/nicanorkyamba/helm-platform-charts` | `environments/dev.yaml` | Argo CD, from `main`, on its next sync |
+
+**The order matters.** Chart `0.1.0` defaults to image tag `1.0.0`, which was never published to GHCR. If the values change had merged first, Argo CD would have rendered chart `0.1.0` with the GHCR registry, tried to pull an image that doesn't exist, and broken dev. The safe order:
+
+1. Apply the ApplicationSet with `0.1.3` while the values still say "local images". Dev rolls to chart `0.1.3` with the local `1.0.1` images, which exist on both nodes.
+2. Merge the values change. Dev rolls to the signed GHCR images.
+
+Both steps were checked with `kubectl get application platform-dev -n argocd` (Synced and Healthy) and the pods' `imageID`.
+
+**The weakness this shows:** one change was split across two delivery paths. The usual fix is *app of apps*: a small Argo CD Application that manages `gitops/` itself, so a single reviewed merge changes the chart version and the values together, and nobody runs `kubectl apply` by hand.
+
+**Testing still uses local builds.** CI's kind job and `make install` build the images themselves and pass `--set global.imageRegistry=`. Without that override, CI would quietly test the already-released images instead of the change in the pull request.
 
 ## See self-heal and sync for yourself
 
