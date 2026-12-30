@@ -96,6 +96,7 @@ jobs:
           kubectl create namespace platform-dev
           kubectl apply -f tests/fixtures/fake-secret-store.yaml
           kubectl wait -n platform-dev secretstore/vault --for=condition=Ready --timeout=2m
+          kubectl apply -f gitops/team-access.yaml
       - name: Install
         run: |
           helm dependency build charts/backend-api
@@ -115,6 +116,7 @@ jobs:
             n="$(kubectl exec -n platform-dev deploy/platform-backend-api -- printenv "$k" | tr -d '\n' | wc -c)"
             echo "$k: $n characters"; test "$n" -gt 0
           done
+          ./tests/rbac-tests.sh
       - name: Upgrade and roll back
         run: |
           helm upgrade platform charts/platform -n platform-dev -f environments/dev.yaml \

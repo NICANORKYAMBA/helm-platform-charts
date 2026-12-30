@@ -1,0 +1,53 @@
+# What application developers may do in platform-dev, by hand. Owned and applied by the platform
+# team (kubectl apply -f gitops/team-access.yaml), like namespaces.yaml. Changes reach the namespace
+# through git and Argo CD, so people only need to look and debug.
+#
+# Not the built-in "edit" role: edit can create tokens for any ServiceAccount
+# (serviceaccounts/token). A developer could mint a token for eso-vault, log in to Vault with role
+# platform-dev-eso and read every path that role allows, logged in Vault as eso-vault (docs/15,
+# section 8). Also left out on purpose, because each one reveals Secret values:
+#   secrets get/list/watch    the values themselves
+#   pods create               a pod can mount any Secret in the namespace and print it
+#   pods/exec, pods/attach    env and mounted files of running pods
+#   workload create/update    a Deployment creates pods, so the same as pods create
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: platform-developer
+  namespace: platform-dev
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, endpoints, configmaps, events, persistentvolumeclaims, serviceaccounts]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [external-secrets.io]          # sync status, not values
+    resources: [externalsecrets, secretstores]
+    verbs: [get, list, watch]
+  - apiGroups: [""]                           # reach the app for debugging (no access to its files or env)
+    resources: [pods/portforward]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform-developers
+  namespace: platform-dev
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: platform-dev:developers             # the group your identity provider puts developers in
+roleRef:
+  kind: Role
+  apiGroup: rbac.authorization.k8s.io
+  name: platform-developer
