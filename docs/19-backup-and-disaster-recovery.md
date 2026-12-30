@@ -318,7 +318,7 @@ For planned maintenance, `kubectl drain` evicts pods through the eviction API, w
 |---|---|---|
 | 1 | MinIO's community edition stopped publishing releases and images in late 2025. | SeaweedFS 4.59, cosign-verified, pinned by digest. |
 | 2 | The "off-cluster" store is on the same host as the cluster. | Lab limit, documented. Production: another account and region, Object Lock, replication. |
-| 3 | **etcd isn't encrypted at rest** (no `--encryption-provider-config`; raw values start with `k8s`, not `k8s:enc:`). Every snapshot contains every Secret in plaintext. | Snapshots age-encrypted on the node to a post-quantum public key; private key offline. Encryption at rest: chapter 20. |
+| 3 | **etcd isn't encrypted at rest** (no `--encryption-provider-config`; raw values start with `k8s`, not `k8s:enc:`). Every snapshot contains every Secret in plaintext. | Snapshots age-encrypted on the node to a post-quantum public key; private key offline. **Fixed in chapter 20**: Secrets are now encrypted at rest (secretbox), verified in etcd. |
 | 4 | Any etcd client certificate has full access (no RBAC in etcd). The backup job must run as root with hostPath in kube-system (Trivy MEDIUM ×5). | Accepted, scoped: control-plane node only, no SA token, read-only root, no capabilities. CI fails on HIGH/CRITICAL. |
 | 5 | The etcd image has no shell; age isn't in any image; the link is slow. | age verified against GitHub's digest, placed on the node once, re-hashed on every run. |
 | 6 | Velero's chart has no provenance file and its images are unsigned. | Chart SHA-256 checked against the index; images pinned by digest. Risk recorded. |
@@ -337,7 +337,7 @@ For planned maintenance, `kubectl drain` evicts pods through the eviction API, w
 | 19 | `kubectl drain --dry-run=server` checks each eviction separately, so it can't show a PDB blocking the second replica. | Documented. |
 | 20 | Every Vault restart needs a person with the unseal key; until then, secret syncs fail. | Known since chapter 15. Production: auto-unseal with a cloud KMS. |
 | 21 | **The failback itself caused a short outage.** To move app pods back to m02 I deleted them with `kubectl delete`, waiting on `kubectl wait -l <app>` between deletes. That wait matched the *other* old replica, which was already Ready, so it returned at once: both backend-api replicas in `platform-dev` were deleted within 3 s. `kubectl delete` doesn't go through the eviction API, so the PDB never had a say. | Runbook D, step 6: rebalance with the eviction API (`kubectl drain` on the crowded node, or evicting pods one by one), which respects PDBs, and wait for the **new** pod by name. |
-| 22 | Namespace `harbor` has no Pod Security label and no NetworkPolicy: any pod can reach the database on 5432. | Follow-up, chapter 20. |
+| 22 | Namespace `harbor` has no Pod Security label and no NetworkPolicy: any pod can reach the database on 5432. | **Fixed in chapter 20**: `restricted`, and NetworkPolicies admit only Harbor's own components to the database and Redis. |
 | 23 | The aws-cli image's gpg is a minimal build: no agent (import exits 2 although it worked), no trust options, no compression. | The job verifies the imported key instead of trusting the exit code, and uses no trust flag. Tested by decrypting on the host. |
 
 ## RTO and RPO
@@ -385,7 +385,8 @@ Runbook anchors: `#runbook-restore-namespace`, `#runbook-restore-vault`, `#runbo
 
 Last resort: it rolls **every** object back to the snapshot's time.
 
-1. Decrypt the newest backup on a trusted machine: `age -d -i age-backup.key -o etcd.db etcd.db.age`, then check the `.sha256`. Keep the plaintext only as long as needed (mode 600): it contains every Secret.
+0. **The encryption key first** (chapter 20, finding 11): copy `~/.compliance-lab/encryption-config.yaml` to `/etc/kubernetes/enc/` on the new control plane and run `make compliance` before the restored API server starts. Without it, every Secret in the snapshot is unreadable.
+1. Decrypt the newest backup on a trusted machine: `age -d -i age-backup.key -o etcd.db etcd.db.age`, then check the `.sha256`. Keep the plaintext only as long as needed (mode 600). Snapshots from before 31 Dec 2026 contain every Secret in plaintext; later ones hold them encrypted, readable only with the key from step 0.
 2. On the control-plane node, move the static pod manifests (`kube-apiserver.yaml`, `etcd.yaml`) out of `/etc/kubernetes/manifests` to stop them.
 3. `etcdutl snapshot restore etcd.db --data-dir <new dir>` (with the node's name and peer URLs, as the test does), then point the etcd manifest's data volume at the new directory, or swap the directories.
 4. Put the manifests back; wait for the API server. Expect controllers to reconcile hard: anything created after the snapshot is gone, and anything deleted after it is back.
@@ -404,7 +405,7 @@ Last resort: it rolls **every** object back to the snapshot's time.
 
 - **Harbor's registry storage** (the image layers, 10 Gi, local-path): not backed up. The database is (section 4.3). Images can be rebuilt and pushed by CI, but signatures and attestations made at the time would be new ones. Production: registry storage on object storage, or replication to a second registry.
 - **Immutable backups.** The velero key can delete what it wrote. Versioning keeps old versions, but whoever holds a key with version-delete rights can remove them. Not tested here. Production: S3 Object Lock in compliance mode, and a separate account.
-- **etcd encryption at rest**, and a drilled restore of the *live* etcd (runbook C). Chapter 20.
+- A drilled restore of the *live* etcd (runbook C). Encryption at rest is done (chapter 20), which makes the encryption key part of that restore.
 - **Vault HA** (3 replicas, auto-unseal), so one node can't take secrets down.
 - **Backup monitoring**: Velero exports Prometheus metrics (`velero_backup_last_status`, `velero_backup_partial_failure_total`, warnings). Alert on a failed or warning backup and on "no successful backup in 2× the interval", plus Job failures of the two CronJobs.
 - **A full rebuild from git**: a new cluster, Argo CD pointed at this repository, then Velero for runtime objects and data. The pieces are here. The drill isn't, because this host can't run a second cluster.

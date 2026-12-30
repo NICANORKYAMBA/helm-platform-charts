@@ -1,0 +1,86 @@
+# CIS Kubernetes Benchmark scan for one node, rendered by run-kube-bench.sh
+# (it replaces __NODE__ and __TARGETS__). See docs/20 section 2.
+#
+# kube-bench reads the node's files and its process list, so it needs hostPID
+# and read-only host mounts. That is why it runs in its own namespace,
+# `compliance`, whose PSA level is privileged (an exception, recorded in docs/20)
+# and which holds nothing else. The job:
+#   - mounts every host path read-only and has no service account token;
+#   - drops every Linux capability; root can still read root-owned files;
+#   - deletes itself 10 minutes after it ends.
+#
+# Benchmark: pinned to CIS 2.0, the newest in kube-bench v0.17.0 (written for
+# Kubernetes 1.34-1.35). Without --benchmark, kube-bench asks the API server for
+# the version; this pod has no token, so it silently assumed 1.18 and ran CIS 1.6
+# (docs/20 finding 1).
+#
+# Image: aquasec/kube-bench v0.17.0, pinned by its linux/amd64 digest. Upstream
+# signs neither the image nor the release checksums (checked with cosign on
+# 31 Dec 2026), so the pin is the only integrity control; see docs/20 finding 2.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kube-bench-__NODE__
+  namespace: compliance
+  labels:
+    app.kubernetes.io/name: kube-bench
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kube-bench
+    spec:
+      nodeName: __NODE__
+      hostPID: true
+      # Root, said explicitly: kube-bench reads root-only files (manifests,
+      # kubeconfigs, etcd data). No capabilities, read-only everything.
+      securityContext:
+        runAsUser: 0
+        runAsNonRoot: false
+        seccompProfile: {type: RuntimeDefault}
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: kube-bench
+          image: docker.io/aquasec/kube-bench@sha256:3085c4e9330c89c5656263fe08dc74aff89b90ac8ca29b32abdbe66ea3af9c21
+          command: ["kube-bench", "run", "--benchmark", "cis-2.0", "--targets", "__TARGETS__", "--json"]
+          securityContext:
+            seccompProfile: {type: RuntimeDefault}
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: var-lib-cni, mountPath: /var/lib/cni, readOnly: true}
+            - {name: var-lib-kubelet, mountPath: /var/lib/kubelet, readOnly: true}
+            - {name: etc-systemd, mountPath: /etc/systemd, readOnly: true}
+            - {name: lib-systemd, mountPath: /lib/systemd/, readOnly: true}
+            - {name: etc-kubernetes, mountPath: /etc/kubernetes, readOnly: true}
+            - {name: usr-bin, mountPath: /usr/local/mount-from-host/bin, readOnly: true}
+            - {name: etc-cni-netd, mountPath: /etc/cni/net.d/, readOnly: true}
+            - {name: opt-cni-bin, mountPath: /opt/cni/bin/, readOnly: true}
+            - {name: etcd-data, mountPath: /var/lib/minikube/etcd, readOnly: true}  # cp-only
+      # type: Directory everywhere: a missing path fails the pod instead of being
+      # created on the node (the upstream job.yaml creates them; docs/20 finding 3).
+      # Upstream also mounts /var/lib/etcd, /var/lib/kube-scheduler,
+      # /var/lib/kube-controller-manager and /srv/kubernetes, which a kubeadm or
+      # minikube node doesn't have. minikube keeps etcd in /var/lib/minikube/etcd,
+      # mounted at the same path because kube-bench finds it from etcd's --data-dir.
+      # Lines marked cp-only are removed for worker nodes by run-kube-bench.sh.
+      volumes:
+        - {name: var-lib-cni, hostPath: {path: /var/lib/cni, type: Directory}}
+        - {name: var-lib-kubelet, hostPath: {path: /var/lib/kubelet, type: Directory}}
+        - {name: etc-systemd, hostPath: {path: /etc/systemd, type: Directory}}
+        - {name: lib-systemd, hostPath: {path: /lib/systemd, type: Directory}}
+        - {name: etc-kubernetes, hostPath: {path: /etc/kubernetes, type: Directory}}
+        - {name: usr-bin, hostPath: {path: /usr/bin, type: Directory}}
+        - {name: etc-cni-netd, hostPath: {path: /etc/cni/net.d/, type: Directory}}
+        - {name: opt-cni-bin, hostPath: {path: /opt/cni/bin/, type: Directory}}
+        - {name: etcd-data, hostPath: {path: /var/lib/minikube/etcd, type: Directory}}  # cp-only

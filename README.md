@@ -30,11 +30,12 @@ tests/falco-*.sh                Falco rules: static check (CI) and live detectio
 tests/*-restore-test.sh         restore the newest etcd, Vault and Harbor DB backups into throwaway copies (docs/19)
 tests/velero-drill.sh           back up, delete and restore a namespace; verify its data (docs/19)
 tests/node-failure-drill.sh     power off a node, record what Kubernetes does, recover (docs/19)
+tests/compliance-tests.sh       prove each compliance control on the live cluster, then gate the CIS scan (docs/20)
 incident-response/              quarantine a pod, collect evidence, rotate its secrets (docs/18)
 tekton/                         in-cluster pipeline: build, scan, push to Harbor, signed by Chains (docs/16)
 cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor, the monitoring stack, Falco, backups
-                                (cluster/dr: S3 store, etcd and Vault backup jobs, Velero), and Kyverno values
-                                on the lab cluster
+                                (cluster/dr: S3 store, etcd and Vault backup jobs, Velero), Kyverno values, and
+                                cluster/compliance: CIS scan, exception register, node hardening, audit policy
 policies/                       Kyverno policies (signed images; CI pod security)
 docs/                           the learning guide, and the solution to its exercise
 Makefile                        shortcuts: make help
@@ -173,7 +174,7 @@ make falco-test     # each rule fires; normal work, including the image's own st
 
 ## Backup and disaster recovery
 
-Backups go to an S3 store outside the cluster, with one key per bucket. etcd snapshots are encrypted on the node with age, because etcd here isn't encrypted at rest and a snapshot holds every Secret. Vault is backed up with raft snapshots by its own least-privileged role, Harbor's database with an encrypted `pg_dump`, and namespaces with their volume data by Velero and Kopia. Every backup has a restore test, and a namespace drill proves its data came back unmodified (a hash chain). A node-failure drill powers off a worker and records what Kubernetes does and doesn't do. See [chapter 19](docs/19-backup-and-disaster-recovery.md), with findings, RTO/RPO and four runbooks.
+Backups go to an S3 store outside the cluster, with one key per bucket. etcd snapshots are encrypted on the node with age (and since chapter 20 the Secrets inside them are encrypted at rest too, so the encryption key is part of a restore). Vault is backed up with raft snapshots by its own least-privileged role, Harbor's database with an encrypted `pg_dump`, and namespaces with their volume data by Velero and Kopia. Every backup has a restore test, and a namespace drill proves its data came back unmodified (a hash chain). A node-failure drill powers off a worker and records what Kubernetes does and doesn't do. See [chapter 19](docs/19-backup-and-disaster-recovery.md), with findings, RTO/RPO and four runbooks.
 
 ```bash
 make dr-store dr              # S3 store on the host; etcd and Vault backup jobs; Velero and its schedules
@@ -182,6 +183,16 @@ make vault-restore-test       # newest Vault snapshot into a throwaway Vault; a 
 make harbor-restore-test      # newest Harbor DB dump: decrypt, restore into a throwaway PostgreSQL, compare
 make velero-drill             # back up drtest, delete it, restore it, verify every record
 make node-failure-drill       # disruptive: power off minikube-m02, then recover
+```
+
+## Compliance
+
+The cluster is scanned against the CIS Kubernetes Benchmark (kube-bench, CIS 2.0) and hardened until only two FAILs remain, both in an exception register with a reason, evidence, an owner and a review date. A gate fails on any new FAIL, an expired exception or a stale one. Secrets are encrypted at rest (verified by reading etcd directly), the API server keeps an audit log that records RBAC changes in full and never a Secret's value, the API server verifies the kubelets' certificates, every namespace has a Pod Security level (privileged only where named, with the reason), and NetworkPolicies keep every other namespace away from Harbor's database. See [chapter 20](docs/20-compliance.md), with 13 findings and four runbooks.
+
+```bash
+make cis                      # CIS scan of every node; JSON evidence in ~/compliance-reports
+make compliance               # harden the nodes, label namespaces, Harbor NetworkPolicies (re-run after minikube start)
+make compliance-test          # 25 checks against the live cluster, ending with the CIS gate
 ```
 
 ## GitOps
@@ -268,6 +279,9 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - backups: etcd every 6 h (age-encrypted, restore test 7/7 in 6 s), Vault every 6 h (restore test 8/8 in 20 s: restored secret matches the cluster), Harbor's database every 6 h (gpg-encrypted `pg_dump`, restore test 11/11 in 13 s: every table count matches live), Velero `cluster-resources` (1,257 objects in 10 s) and `drtest-data`
 - Velero drill 10/10: namespace and volume deleted, restored and serving in 65 s, the data's hash chain intact. The first two runs failed and found that hardening broke Kopia (`$HOME`), and that Velero skips every local-path (hostPath) volume while reporting the backup Completed
 - node failure (power off a worker): stateless service down ~6 m 45 s because both replicas were on that node; Vault down until the node returned (node-local volume); recovered with the out-of-service taint and a Vault unseal; fsync'd data intact
+- CIS Kubernetes Benchmark 2.0 (kube-bench v0.17.0, image pinned by digest): FAIL 15 → 2, PASS 73 → 88, the 2 left accepted in the exception register; the first scan had silently run CIS 1.6 and created directories on the nodes
+- `tests/compliance-tests.sh` 25/25: all 69 Secrets in etcd are secretbox ciphertext, a RoleBinding, a Secret read and an `exec` each found in the audit log, a canary Secret's value in no audit file, kubelets serving CA-signed certificates, every namespace labelled, Harbor's database and Redis refused from another namespace while a full Tekton run (push and Chains signature), the database backup and its restore test (11/11) still pass
+- audit log tuned from ~1.4 GiB to ~239 MiB a day; the CIS rotation flags pass but hold ~4½ days, so 30-day retention needs shipping off the node
 
 CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
 

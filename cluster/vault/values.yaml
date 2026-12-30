@@ -15,6 +15,21 @@ server:
   resources:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { cpu: 500m, memory: 256Mi }
+  # Pod Security "restricted" (docs/20 section 5). The chart already runs Vault as uid 100 and
+  # blocks privilege escalation; these add the two missing controls. Vault needs no capability
+  # because disable_mlock = true (it would need IPC_LOCK to lock memory). Setting `container`
+  # replaces the chart's default, so allowPrivilegeEscalation is repeated here.
+  statefulSet:
+    securityContext:
+      pod:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      container:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }
   # local-path (minikube addon storage-provisioner-rancher) creates the volume on the node the pod
   # runs on. minikube's default "standard" class creates it on the control-plane node only, so on a
   # 2-node cluster the pod gets an empty root-owned directory and Vault fails with "permission denied".

@@ -1,0 +1,4 @@
+# cis-gate test fixture: same ids as the real register, review date in the past
+exceptions:
+  - {id: "1.1.12", nodes: [minikube], type: accepted-risk, reason: test, evidence: test, owner: test, review: "2020-01-01"}
+  - {id: "1.1.19", nodes: [minikube], type: false-positive, reason: test, evidence: test, owner: test, review: "2020-01-01"}

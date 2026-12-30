@@ -120,7 +120,7 @@ Values give `path` plus timing fields. The helper turns `path` into an `httpGet`
 - **Ingress** always has a `tls` block; the validation rule makes `tls.secretName` mandatory.
 - **HPA** (`autoscaling/v2`) scales on CPU utilisation.
 - **PodDisruptionBudget** renders only with more than one replica or with autoscaling. A PDB of `minAvailable: 1` on a single replica would block node drains forever.
-- **NetworkPolicy** admits traffic to the `http` port only from pods in the same namespace, plus any namespace listed in `networkPolicy.allowNamespaces`, such as the ingress controller's. It takes effect only on clusters whose network plugin enforces policies (Calico and Cilium do; minikube's default does not).
+- **NetworkPolicy** admits traffic to the `http` port only from pods in the same namespace, plus any namespace listed in `networkPolicy.allowNamespaces`, such as the ingress controller's. It takes effect only on clusters whose network plugin enforces policies. Calico and Cilium do, and so does kindnet, minikube's default (tested in chapters 18 and 20; flannel on its own does not).
 
 ## `_monitoring.tpl`
 

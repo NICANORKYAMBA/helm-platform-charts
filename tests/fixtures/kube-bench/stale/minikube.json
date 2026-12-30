@@ -1,0 +1,26 @@
+{
+ "Controls": [
+  {
+   "id": "1",
+   "version": "cis-2.0",
+   "node_type": "master",
+   "tests": [
+    {
+     "section": "1.1",
+     "results": [
+      {
+       "test_number": "1.1.12",
+       "test_desc": "check 1.1.12",
+       "status": "FAIL"
+      },
+      {
+       "test_number": "1.1.1",
+       "test_desc": "check 1.1.1",
+       "status": "PASS"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

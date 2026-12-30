@@ -1,0 +1,34 @@
+# Accepted CIS Kubernetes Benchmark FAILs (docs/20 section 2.4).
+#
+# Every FAIL from kube-bench must be fixed or listed here. cis-gate.py fails on:
+#   - a FAIL that is not listed (a new finding, or a regression);
+#   - an entry past its review date (an exception is a decision with an expiry,
+#     not a permanent waiver);
+#   - an entry that no longer FAILs (stale: remove it, so the register stays true).
+#
+# Fields: id (CIS number), nodes (node names it applies to), type
+# (accepted-risk | false-positive), reason, evidence (how a reviewer checks the
+# claim), owner, review (date to look again).
+exceptions:
+  - id: "1.1.12"
+    nodes: [minikube]
+    type: accepted-risk
+    reason: >
+      CIS wants the etcd data directory owned by an etcd user. kubeadm (and so
+      minikube) runs etcd as root in a static pod, and the node has no etcd user.
+      The directory is mode 700 root:root (CIS 1.1.11 passes), so only root on
+      the node can read it, and root can read anything there anyway. The data
+      that matters, Secrets, is now encrypted (docs/20 section 3.3).
+    evidence: "docker exec minikube stat -c '%a %U:%G' /var/lib/minikube/etcd   # 700 root:root"
+    owner: platform
+    review: "2027-06-30"
+  - id: "1.1.19"
+    nodes: [minikube]
+    type: false-positive
+    reason: >
+      kube-bench checks /etc/kubernetes/pki, the kubeadm default. minikube keeps
+      the cluster PKI in /var/lib/minikube/certs, so the check finds no files and
+      reports FAIL. Checked by hand: every file there is root:root.
+    evidence: "docker exec minikube sh -c 'find /var/lib/minikube/certs | xargs stat -c %U:%G | sort | uniq -c'   # all root:root"
+    owner: platform
+    review: "2027-06-30"

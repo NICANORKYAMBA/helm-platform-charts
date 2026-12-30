@@ -23,6 +23,7 @@ This guide teaches everything in the repository, from Helm basics to deploying p
 | 17 | [Observability and SLOs](17-observability-and-slos.md) | instrument services, define SLOs and error budgets, alert on burn rate (page or ticket), unit-test the alerts, and prove them with a fault-injection drill |
 | 18 | [Runtime security and incident response](18-runtime-security-and-incident-response.md) | detect what a running container does (Falco), page on it, then quarantine, collect evidence and rotate secrets in a live drill; the policy bugs the drill found |
 | 19 | [Backup and disaster recovery](19-backup-and-disaster-recovery.md) | off-cluster S3, encrypted etcd snapshots, Vault raft snapshots, Velero with volume data; every backup restored by a test; a namespace drill and a node power-off drill with RTO/RPO and runbooks |
+| 20 | [Compliance: benchmark, harden, prove](20-compliance.md) | CIS benchmark with kube-bench and an exception register with a gate; Secrets encrypted at rest, an API audit log that doesn't leak, kubelet TLS, Pod Security on every namespace, NetworkPolicies for Harbor; each control proved by a test |
 
 ## Before you start
 
