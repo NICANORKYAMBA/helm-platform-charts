@@ -84,6 +84,7 @@ Argo CD built the umbrella's dependencies, but that build is not recursive (chap
 helm repo add argo https://argoproj.github.io/argo-helm
 helm upgrade --install argocd argo/argo-cd -n argocd --create-namespace \
   --set dex.enabled=false --set notifications.enabled=false --wait
+kubectl apply -f gitops/namespaces.yaml       # platform-owned: Pod Security and image policy labels (chapter 14)
 kubectl apply -f gitops/repository.yaml -f gitops/project.yaml -f gitops/applicationset.yaml
 
 kubectl get applications -n argocd
