@@ -1,0 +1,85 @@
+# Platform runtime rules (docs/18). Loaded after Falco's stable ruleset, whose macros they reuse
+# (spawned_process, shell_binaries, package_mgmt_binaries, outbound, container).
+#
+# Scope: the services in platform-* namespaces. Each rule describes something the backend-api and
+# node-api images never do while serving, so a match is a person or an attacker, not the app.
+# platform-ci is excluded: pipeline steps run shells, git, curl and package managers by design.
+#
+# Priority decides who hears about it (Falcosidekick -> Alertmanager, docs/17 routing):
+#   CRITICAL -> severity critical -> receiver "page"
+#   WARNING  -> severity warning  -> receiver "ticket"
+
+- macro: platform_workload
+  condition: >
+    container and k8s.ns.name startswith "platform-" and not k8s.ns.name = "platform-ci"
+
+- list: platform_network_tools
+  items: [curl, wget, nc, ncat, netcat, socat, nmap, telnet, ssh, scp, ftp, tftp]
+
+# A shell in a service container. Interactive or not: `kubectl exec pod -- sh -c '...'` has no TTY,
+# so Falco's own "Terminal shell in container" misses it.
+- rule: Platform shell in workload
+  desc: >-
+    A shell started inside a platform service container, other than the container's own
+    entrypoint. backend-api starts as PID 1 "sh -c exec gunicorn ..." (its CMD expands $PORT), so
+    a shell that is PID 1 in its container is the image starting, not someone in it (docs/18).
+  condition: >
+    spawned_process and platform_workload and proc.name in (shell_binaries)
+    and not proc.vpid = 1
+  output: >
+    Shell in platform workload (user=%user.name uid=%user.uid shell=%proc.name cmdline=%proc.cmdline
+    parent=%proc.pname ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name image=%container.image.repository)
+  priority: WARNING
+  tags: [platform, container, shell, mitre_execution, T1059]
+
+# Running something from a writable mount. The root filesystem is read-only, so /tmp (an emptyDir)
+# and /dev/shm are the only places an attacker can drop a binary. Nothing legitimate executes there.
+- rule: Platform executable from writable mount
+  desc: A program was executed from /tmp or /dev/shm inside a platform service container.
+  condition: >
+    spawned_process and platform_workload and
+    (proc.exepath startswith "/tmp/" or proc.exepath startswith "/dev/shm/")
+  output: >
+    Executable run from a writable mount (exe=%proc.exepath cmdline=%proc.cmdline parent=%proc.pname
+    ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name image=%container.image.repository)
+  priority: CRITICAL
+  tags: [platform, container, mitre_execution, mitre_defense_evasion, T1204]
+
+# Network tools and package managers. The images ship neither on purpose (docs/13); running one
+# means someone brought it, or is trying to.
+- rule: Platform tool download or install
+  desc: A network tool or package manager ran inside a platform service container.
+  condition: >
+    spawned_process and platform_workload and
+    (proc.name in (platform_network_tools) or proc.name in (package_mgmt_binaries))
+  output: >
+    Network tool or package manager in platform workload (cmdline=%proc.cmdline parent=%proc.pname
+    ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name image=%container.image.repository)
+  priority: CRITICAL
+  tags: [platform, container, mitre_command_and_control, T1105]
+
+# Looking for Kubernetes API credentials. The charts set automountServiceAccountToken: false, so the
+# file isn't there; the attempt is the signal. Matches failed opens too (evt.arg.name is the path asked for).
+- rule: Platform service account token access
+  desc: A process in a platform service container tried to open a Kubernetes service account token.
+  condition: >
+    evt.type in (open, openat, openat2) and platform_workload and
+    evt.arg.name startswith /var/run/secrets/kubernetes.io/serviceaccount
+  output: >
+    Service account token access (file=%evt.arg.name result=%evt.res cmdline=%proc.cmdline
+    ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name image=%container.image.repository)
+  priority: WARNING
+  tags: [platform, container, mitre_credential_access, T1552]
+
+# Talking to the internet. The services only answer requests and call in-cluster dependencies; an
+# outbound connection to a public address is exfiltration or a download until proven otherwise.
+- rule: Platform outbound connection to the internet
+  desc: A platform service container connected to an address outside the private ranges.
+  condition: >
+    outbound and platform_workload
+  output: >
+    Outbound connection from platform workload (connection=%fd.name ip=%fd.sip port=%fd.sport
+    cmdline=%proc.cmdline ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name
+    image=%container.image.repository)
+  priority: CRITICAL
+  tags: [platform, container, network, mitre_exfiltration, T1041]

@@ -20,10 +20,26 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        # pods/ephemeralcontainers too: `kubectl debug` adds a container through that subresource,
+        # and without it an unsigned debug image ran in a signed-only namespace (docs/18).
+        resources: [pods, pods/ephemeralcontainers]
     namespaceSelector:
       matchLabels:
         policy.platform/signed-images: required
+  # Verify on CREATE, and on an UPDATE only when an image changes. Without this, every label or
+  # annotation change on a Pod re-ran the online verification (Rekor + every OCI referrer on
+  # ghcr.io). During the docs/18 incident drill that took longer than the 30 s webhook timeout,
+  # and with failurePolicy Fail the quarantine relabel was refused. Labels and annotations do
+  # not change what runs, so skipping them loses nothing.
+  matchConditions:
+    - name: create-or-image-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) ||
+        (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) !=
+        (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : []) ||
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : []) !=
+        (has(oldObject.spec.ephemeralContainers) ? oldObject.spec.ephemeralContainers.map(c, c.image) : [])
   # Pods only. Rules generated for Deployments would rewrite their images to digests,
   # and Argo CD would see that as drift and undo it (docs/14).
   autogen:

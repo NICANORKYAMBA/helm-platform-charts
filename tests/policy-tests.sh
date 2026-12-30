@@ -37,6 +37,31 @@ expect_deny  "a tag that doesn't exist is refused"             "$G/node-api:9.9.
 expect_deny  "signed image run privileged as root is refused by Pod Security" "$G/node-api:1.0.1" "violates PodSecurity" \
   "{\"spec\":{\"containers\":[{\"name\":\"c\",\"image\":\"$G/node-api:1.0.1\",\"securityContext\":{\"privileged\":true,\"runAsUser\":0}}]}}"
 
+# Changes to a running pod (docs/18). These are dry runs against one of the namespace's own pods.
+live=$(kubectl -n "$NS" get pods --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+if [[ -n $live ]]; then
+  echo "Changes to a running pod ($live)"
+  # kubectl debug adds containers through the pods/ephemeralcontainers subresource
+  ephemeral() {  # ephemeral <image> -> the API server's answer to adding a debug container
+    # strategic merge: adds the container by name, whether or not the pod already has some
+    kubectl -n "$NS" patch pod "$live" --subresource=ephemeralcontainers --type=strategic --dry-run=server -o name \
+      -p "{\"spec\":{\"ephemeralContainers\":[{\"name\":\"policy-test-$RANDOM\",\"image\":\"$1\",\"securityContext\":{\"allowPrivilegeEscalation\":false,\"capabilities\":{\"drop\":[\"ALL\"]},\"runAsNonRoot\":true,\"seccompProfile\":{\"type\":\"RuntimeDefault\"}}}]}}" 2>&1
+  }
+  out=$(ephemeral "docker.io/library/busybox:1.37")
+  # Refused by validationConfigurations.required ("no policy performed a signature or attestation
+  # check on it"): the validations look at images.containers, which does not list ephemeral ones.
+  [[ $out == *"require-signed-images"* && $out == *denied* ]] && ok "an unsigned debug (ephemeral) container is refused" \
+    || bad "an unsigned debug (ephemeral) container is refused" "$out"
+  out=$(ephemeral "$G/backend-api:1.1.0")
+  [[ $out == pod/* ]] && ok "a signed debug (ephemeral) container is admitted" || bad "a signed debug (ephemeral) container is admitted" "$out"
+  # Incident response relabels pods (incident-response/quarantine.sh). With no image change the
+  # signature check must not run at all, so this must be fast as well as admitted.
+  start=$SECONDS
+  out=$(kubectl -n "$NS" label pod "$live" policy-test=1 --dry-run=server -o name 2>&1)
+  [[ $out == pod/* && $((SECONDS - start)) -lt 5 ]] && ok "a label change is admitted without re-verifying ($((SECONDS - start)) s)" \
+    || bad "a label change is admitted without re-verifying" "$out ($((SECONDS - start)) s)"
+fi
+
 H=harbor.harbor.svc.cluster.local/platform
 # image of the newest TaskRun whose Chains status is $1 (true: signed; failed: pushed, never signed)
 built() {

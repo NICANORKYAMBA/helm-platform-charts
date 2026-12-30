@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -67,3 +67,12 @@ slo-test:        ## unit-test the SLO recording rules and burn-rate alerts with 
 monitoring:      ## install the verified kube-prometheus-stack and the SLO dashboard into ns monitoring (see docs/17)
 	./cluster/monitoring/install.sh
 	kubectl apply -f cluster/monitoring/dashboards/slo.yaml
+
+falco:           ## install the verified Falco + Falcosidekick with the platform rules into ns falco (see docs/18)
+	./cluster/falco/install.sh
+
+falco-rules:     ## validate the platform Falco rules with the pinned Falco image, no warnings (needs docker, see docs/18)
+	./tests/falco-rules-check.sh
+
+falco-test:      ## runtime detection tests: each platform rule fires, normal work stays quiet (needs Falco, see docs/18)
+	./tests/falco-tests.sh

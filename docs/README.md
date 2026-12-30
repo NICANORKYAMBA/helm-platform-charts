@@ -21,6 +21,7 @@ This guide teaches everything in the repository, from Helm basics to deploying p
 | 15 | [Secrets from Vault](15-secrets-with-vault.md) | Vault stores the secrets, External Secrets copies them into Kubernetes, and each layer reaches only what it must; rotation and audit |
 | 16 | [Pipelines in the cluster: Tekton and Harbor](16-pipelines-and-registry.md) | build, scan and push images inside the cluster without privileged pods; a private registry over TLS that scans, blocks and keeps tags immutable; Tekton Chains signatures enforced at admission; the findings from testing it |
 | 17 | [Observability and SLOs](17-observability-and-slos.md) | instrument services, define SLOs and error budgets, alert on burn rate (page or ticket), unit-test the alerts, and prove them with a fault-injection drill |
+| 18 | [Runtime security and incident response](18-runtime-security-and-incident-response.md) | detect what a running container does (Falco), page on it, then quarantine, collect evidence and rotate secrets in a live drill; the policy bugs the drill found |
 
 ## Before you start
 

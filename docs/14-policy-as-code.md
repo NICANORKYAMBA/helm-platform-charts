@@ -47,11 +47,16 @@ spec:
   validationActions: [Deny]
   failurePolicy: Fail
   matchConstraints:
-    resourceRules: [{apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods]}]
+    resourceRules: [{apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods, pods/ephemeralcontainers]}]
     namespaceSelector:
       matchLabels:
         policy.platform/signed-images: required
+  matchConditions:   # UPDATEs are verified only when an image changes
+    - name: create-or-image-change
+      expression: "request.operation == 'CREATE' || <any container, init or ephemeral image changed>"
 ```
+
+> **Changed after chapter 18's incident drill.** The first version matched `pods` only, on every UPDATE. Two problems followed. First, relabelling a pod to quarantine it re-ran the online verification, timed out, and was refused; `matchConditions` fixed that. Second, `kubectl debug` added an unsigned image, because ephemeral containers arrive through the `pods/ephemeralcontainers` subresource; adding the subresource fixed that. See [chapter 18, findings 10–12](18-runtime-security-and-incident-response.md#5-findings).
 
 - **`namespaceSelector`**: the policy only applies where the platform team has opted a namespace in. `platform-sandbox`, where you experiment with locally built images, isn't labelled, so it isn't affected.
 - **`failurePolicy: Fail`**: if Kyverno can't answer (crashed, or too slow), the pod is refused. A security control that allows everything when it's broken isn't a control. It doesn't help if Kyverno is *scaled to zero*, because then Kyverno removes its webhooks altogether (sections 6 and 7).
@@ -179,6 +184,7 @@ A guardrail is only as strong as the easiest way to switch it off. Each path was
 | Remove the policy label from your own namespace | `Forbidden`: Namespaces are cluster-scoped | the platform team owns namespaces (`gitops/namespaces.yaml`), and the AppProject forbids cluster-scoped objects |
 | Edit or delete the policy, or Kyverno's webhook configurations | `no`: cluster-scoped | only platform admins, through reviewed PRs |
 | Create a `PolicyException` in your own namespace | **allowed**: Kyverno's chart aggregates this right into `admin`. The object is created, then **ignored**, because this install runs with `--enablePolicyException=false` | keep exceptions off. If you need them, enable them only with `--exceptionNamespace=<a namespace only the security team can write to>`, and give each exception an `expiresAt` |
+| Add an unsigned image to a running pod with `kubectl debug` (ephemeral container) | was **allowed** until chapter 18: the policy didn't match `pods/ephemeralcontainers`. Now refused | match the subresource; `tests/policy-tests.sh` checks it |
 | Scale Kyverno's admission controller to 0 | admission fails **open** (section 6) | RBAC: only platform admins in the `kyverno` namespace; 3 replicas and a PodDisruptionBudget; alert on Kyverno's replica count and on any change to its webhook configurations (API audit log) |
 
 The PolicyException row is the one to remember. It's safe today only because of a default. The day someone enables exceptions "for one emergency", every team can exempt itself from every policy.
