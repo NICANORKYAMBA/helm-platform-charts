@@ -278,6 +278,16 @@ kubectl set env deploy/platform-backend-api -n platform-obs FAULT_RATE=0.3
 
 Prometheus' `ALERTS_FOR_STATE` shows the page went pending at 13:39:38 and so fired at 13:41:38, **3 minutes after the fault**: one minute for the 5-minute window to cross 7.2%, then `for: 2m`. Twelve minutes later the slow burn fired too, as the promtool test predicted, and Alertmanager held it back: one incident, one page, no ticket. Meanwhile both pods stayed `Running` and `Ready`, and every probe passed. Grafana showed a burn rate of 28x against the page line at 14.4, and 86% good requests.
 
+**The recovery.** At 13:56:59 the fault was removed (`kubectl set env … FAULT_RATE-`).
+
+| Time (UTC) | What happened |
+|---|---|
+| 14:04 | 5m error ratio back to 0, and the page **still firing** |
+| 14:24:40 | page cleared, 27.7 minutes after the fix: the 30m ratio fell below 3% (6 × 0.5%), so the 6h/30m branch stopped matching |
+| 14:29 | the slow-burn alert is now **active** and routed to `ticket`: with the page gone, nothing inhibits it any more |
+
+Both are what the rules say, and both surprise people. The 14.4x branch clears within 5 minutes of a fix, but a big enough incident also trips the 6x branch, and that one waits for 30 clean minutes. Don't silence a page that is "only" lingering: it clears by itself, and silencing it hides a relapse. Then the ticket appears as the page clears and stays open for hours (the 6h window still read 9.9%). That's the intended hand-over: the emergency is over, and the budget spent is now a work item for the team (step 6 of the runbook). A team that doesn't know this will think the ticket is a second incident.
+
 `kubectl set env` changes the Deployment behind Helm's back. That's fine in a drill namespace. In `platform-dev`, Argo CD's self-heal would revert it within seconds, so a drill there goes through a values change in git, or self-heal is paused for the drill and the pause is announced.
 
 ## 9. Findings
@@ -289,6 +299,7 @@ Prometheus' `ALERTS_FOR_STATE` shows the page went pending at 13:39:38 and so fi
 5. **No errors looked like no data.** In the drill, the availability series didn't exist at all, only latency. Until the first 5xx there is no series with `code=~"5.."`, so the numerator is empty and so is the ratio. The alerts couldn't fire on it (nothing to compare), and the dashboard's budget panel was blank exactly when everything was fine, which teaches people to ignore it. Fixed with `or vector(0)` on the numerator. With no traffic at all, the denominator is still empty and the ratio stays empty, which is the right answer there. The promtool tests had all included some errors, so they missed it. A new test covers zero errors, and fails without the fix.
 6. **A library change broke a chart nobody was looking at.** The exercise solution (`docs/solutions/web`) used library 0.2.0. Bumping it to 0.3.0 gave `nil pointer evaluating interface {}.enabled`, because that chart has no `monitoring` key. Reading new keys with `dig` and a default fixed it. Run the tests for every chart that depends on the library, not only the ones you changed.
 7. **A known limit, not hit in the drill: the first increment of a new series is invisible.** prometheus-client creates the `code="500"` series at the first 500, with value 1. `rate()` sees no increase until the second, so each service loses its first few errors per label combination. For burn rates over 5 minutes or more, at real traffic, it doesn't matter. For rare, critical events, pre-create the series at 0, or alert on the counter itself.
+8. **The CI step I added validated nothing, and an old one broke.** The new kubeconform step passed a service's values file to the umbrella chart, whose schema refuses the unknown top-level key, so the step could never have passed. A local run caught it before CI did. Then the kind job failed on the first push. It built `backend-api:1.0.1` by hand, the charts now asked for `1.1.0`, and the install timed out waiting for images that didn't exist. The kind job and `make images` now read the tag from each chart's `values.yaml`, as the publish job already did. A version written in two places will drift; read it from one.
 
 ### Risk acceptance: the monitoring images
 
@@ -323,8 +334,8 @@ These are distroless images, so there is no OS layer to blame. Almost every High
    ```
    One route or all of them? All pods or one (`by (pod)`)? Then read that pod's logs: `kubectl logs -n <ns> <pod> --since=15m`.
 4. **Stop the bleeding first, debug second.** If a release caused it: `helm rollback <release> <revision> -n <ns>`, or revert the commit in git and let Argo CD sync. One bad pod: delete it. A failing dependency: that team's on-call.
-5. **Confirm.** The page clears once the short window is clean (5 minutes for the 14.4x branch, up to 30 for the 6x branch). Don't silence it while the error ratio is still above the line.
-6. **Afterwards.** Note how much budget the incident used (*Error budget left*). If the budget is gone, the agreed policy applies: risky changes wait. Write the postmortem without blame, and add a test or an alert for whatever let it through.
+5. **Confirm.** The page clears once the short window is clean: 5 minutes for the 14.4x branch, up to 30 for the 6x branch (27.7 minutes in the drill). Watch the 5m ratio on the dashboard, not the alert. Don't silence a page that is only lingering; a silence would also hide a relapse.
+6. **Afterwards.** When the page clears, the slow-burn ticket for the same SLO usually opens (the page was inhibiting it). That's expected: it's the follow-up, not a new incident. Note how much budget the incident used (*Error budget left*). If the budget is gone, the agreed policy applies: risky changes wait. Write the postmortem without blame, and add a test or an alert for whatever let it through.
 
 A slow burn is the same steps without the urgency: find the cause this week, not tonight.
 
@@ -366,6 +377,9 @@ Unit tests with promtool: synthetic series in, expected alerts out at given time
 
 **A fast burn pages and also opens a ticket. Fix it?**
 An Alertmanager inhibit rule: the fast-burn alert suppresses the slow-burn one for the same namespace, service and SLO. `equal` keeps it from silencing other services. Verified through the Alertmanager API, where the slow alert shows as suppressed, inhibited by the fast one.
+
+**You fixed the problem, and the page is still firing 20 minutes later. Why?**
+A big incident trips the 6x branch as well as the 14.4x one, and the 6x branch needs its 30-minute window to come clean. In my drill the error ratio was 0 within 5 minutes of the fix, and the page cleared after 27.7. I watch the short-window ratio to confirm the fix, and leave the page alone: silencing it would hide a relapse. When it clears, the slow-burn ticket opens, because the page was inhibiting it. That's the follow-up on the budget spent, not a new incident.
 
 **Your SLO dashboard is blank. Is the service broken?**
 Possibly the reverse. Mine was blank because there were no errors: no 5xx series existed, so the ratio had no numerator. `or vector(0)` makes zero errors read as zero. A dashboard that is blank when things are fine teaches people to ignore it.

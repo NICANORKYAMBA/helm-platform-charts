@@ -224,7 +224,7 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - the chart's checksum and PGP signature verified before install (`Signed by: Prometheus Community Helm Charts`); all nine images pinned by digest, 0 fixable Critical in each
 - images built by the Tekton pipeline and signed by Chains, installed in a namespace with Pod Security `restricted` and Kyverno's signed-image rule, pulling from Harbor with the chart's new `imagePullSecrets`
 - 4 of 4 targets up; real traffic counted per route, and probe and scrape traffic kept out of the SLO
-- 30% of backend-api requests failed on purpose while both pods stayed Ready: `SLOErrorBudgetBurnFast` fired 3 minutes later and reached the `page` receiver, and the slow-burn ticket was inhibited
+- 30% of backend-api requests failed on purpose while both pods stayed Ready: `SLOErrorBudgetBurnFast` fired 3 minutes later and reached the `page` receiver, and the slow-burn ticket was inhibited; after the fix the page cleared in 27.7 minutes (the 30-minute window) and the ticket took over
 - the drill found that with zero errors the availability SLI read "no data" instead of 0; fixed, with a regression test that fails without the fix
 - `tests/slo-tests.sh`: 20 rules, 8 promtool test cases, SUCCESS
 
