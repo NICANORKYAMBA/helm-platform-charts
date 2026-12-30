@@ -89,7 +89,7 @@ Upgrading gunicorn also showed why every change needs a real test: gunicorn 27 o
 
 **Secrets:** `--scanners secret` finds credentials baked into image layers. A fake GitHub token written to `/app/.env` fails the build as CRITICAL (`GitHub (github-pat)`). Trivy deliberately skips AWS's documented example keys (anything containing `EXAMPLE`), so test with a realistic fake.
 
-**Misconfiguration:** `trivy config` on the rendered dev and prod manifests finds no HIGH or CRITICAL issues. It reports one MEDIUM, KSV-0125 "Restrict container images to trusted registries", which is an admission policy's job (gap 2: Kyverno).
+**Misconfiguration:** `trivy config` on the rendered dev and prod manifests finds no HIGH or CRITICAL issues. It reports one MEDIUM, KSV-0125 "Restrict container images to trusted registries", which is an admission policy's job. [Chapter 14](14-policy-as-code.md) adds it with Kyverno.
 
 ## 2. SBOM: knowing what you ship
 
@@ -243,13 +243,13 @@ The workflow token is not allowed to delete packages. That is deliberate: a comp
 - the unsigned `backend-api:1.0.1` and the empty `node-api` under the old names;
 - the `diag` package, and the `diag*` tags in the app packages, left by the investigation.
 
-The other half of the answer is gap 2, policy as code. Once the cluster admits **only** images signed by this workflow, a stray unsigned image can't be deployed even if it exists.
+The other half of the answer is policy as code ([chapter 14](14-policy-as-code.md)). The cluster now admits **only** images signed by this workflow, so a stray unsigned image can't be deployed even if it exists.
 
 ## 7. What this does not cover yet
 
 | Gap | Covered by |
 |---|---|
-| The cluster still runs unsigned images if asked to | gap 2: Kyverno `verifyImages`, Pod Security admission |
+| The cluster still runs unsigned images if asked to | **done**: [chapter 14](14-policy-as-code.md), Kyverno `ImageValidatingPolicy` and Pod Security `restricted` |
 | Source protection (branch rules, required reviews, signed commits) | repository settings |
 | Static analysis of application code, dependency and IaC scanning in pull requests | gap 4: the security-gated pipeline |
 | Private registry with built-in scanning (Harbor) | gap 4 |

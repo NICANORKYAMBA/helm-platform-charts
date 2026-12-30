@@ -1,0 +1,64 @@
+# Admit a Pod only if every image in it was signed, keylessly, by this repository's release
+# workflow, and carries a signed CycloneDX SBOM and SLSA build provenance. Applies to namespaces labelled
+# policy.platform/signed-images=required (set by the ApplicationSet; see docs/14).
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: require-signed-images
+  annotations:
+    policies.kyverno.io/title: Require images signed by the release workflow
+    policies.kyverno.io/description: >-
+      Every container image must be signed by charts.yml in NICANORKYAMBA/helm-platform-charts,
+      running for a v* tag, with a signed CycloneDX SBOM and SLSA provenance.
+spec:
+  validationActions: [Deny]       # was Audit until dev reported only "pass" (docs/14)
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30     # the maximum; a cold verification takes ~12 s
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchLabels:
+        policy.platform/signed-images: required
+  # Pods only. Rules generated for Deployments would rewrite their images to digests,
+  # and Argo CD would see that as drift and undo it (docs/14).
+  autogen:
+    podControllers:
+      controllers: []
+  # Every image is checked, not only ours: anything not signed by the workflow is refused.
+  matchImageReferences:
+    - glob: "*"
+  validationConfigurations:
+    mutateDigest: true     # the Pod runs the exact digest that was verified
+    verifyDigest: true
+    required: true
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subjectRegExp: '^https://github\.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v.+$'
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: sbom
+      intoto:
+        type: https://cyclonedx.org/bom
+    - name: provenance
+      intoto:
+        type: https://slsa.dev/provenance/v1
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.release])).all(e, e > 0)
+      message: every image must be signed by the release workflow of NICANORKYAMBA/helm-platform-charts
+    - expression: >-
+        images.containers.map(image, verifyAttestationSignatures(image, attestations.sbom, [attestors.release])).all(e, e > 0)
+      message: every image must have a CycloneDX SBOM attestation signed by the release workflow
+    - expression: >-
+        images.containers.map(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release])).all(e, e > 0)
+      message: every image must have SLSA build provenance signed by the release workflow

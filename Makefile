@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -48,3 +48,6 @@ publish-local:   ## push every chart to a throwaway local OCI registry on port 5
 	sleep 3
 	./scripts/publish-charts.sh oci://localhost:5001/charts --plain-http
 	docker rm -f hpc-registry
+
+policy-test:     ## admission tests against the platform-dev guardrails (needs Kyverno, see docs/14)
+	./tests/policy-tests.sh

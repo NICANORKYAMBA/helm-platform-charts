@@ -85,7 +85,7 @@ An AppProject: allowed source repositories, allowed destination namespaces, no c
 - **Harbor**: not run. GHCR plays its part; the Helm side is identical (`helm push ... oci://harbor...`). Know robot accounts, Trivy scanning, tag immutability and replication (chapter 8).
 - **HashiCorp Vault**: not used here; secrets in production work came from AWS Secrets Manager through the Secrets Store CSI Driver. The chart's `existingSecret` works the same with Vault Secrets Operator or Agent Injector.
 
-Supply chain questions (scanning, SBOMs, signing, provenance, tags vs digests) are in [chapter 13](13-supply-chain-security.md#interview-questions).
+Supply chain questions (scanning, SBOMs, signing, provenance, tags vs digests) are in [chapter 13](13-supply-chain-security.md#interview-questions). Admission policy questions (Kyverno, Pod Security, fail closed, rollout) are in [chapter 14](14-policy-as-code.md#interview-questions).
 
 ## Practise out loud
 

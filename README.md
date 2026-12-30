@@ -91,6 +91,19 @@ cosign verify ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 \
 gh attestation verify oci://ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
 ```
 
+## Policy as code
+
+Signatures only protect you if something checks them. In `platform-dev`, two admission guardrails decide what may run. See [chapter 14](docs/14-policy-as-code.md).
+
+| Guardrail | Refuses |
+|---|---|
+| Kyverno [`require-signed-images`](policies/require-signed-images.yaml) | any image not signed by this repo's `charts.yml` for a `v*` tag, or missing its signed SBOM or SLSA provenance. Admitted images are rewritten to the verified digest |
+| Pod Security Admission, `restricted` ([`gitops/namespaces.yaml`](gitops/namespaces.yaml)) | root, privileged, privilege escalation, extra capabilities, no seccomp |
+
+```bash
+bash tests/policy-tests.sh       # 7 admission tests as server-side dry runs: Passed: 7  Failed: 0
+```
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -105,7 +118,7 @@ minikube image build --all -t backend-api:1.0.1 apps/backend-api
 minikube image build --all -t node-api:1.0.1 apps/node-api
 make deps                                              # services first, then the umbrella (not recursive)
 helm upgrade --install platform charts/platform -n platform-sandbox --create-namespace \
-  -f environments/dev.yaml --wait
+  -f environments/dev.yaml --set global.imageRegistry= --wait     # empty registry = the local images
 
 helm test platform -n platform-sandbox                     # HTTP check against each service
 kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n platform-sandbox
@@ -138,6 +151,8 @@ Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
 - the image gate fails the original node-api and passes both hardened images; a fake GitHub token baked into a layer fails as CRITICAL
 - rendered dev and prod manifests: 0 HIGH or CRITICAL misconfigurations
 - local signing test: a backdoored image pushed under the same tag has no valid signature; a different key is rejected; the SBOM attestation verifies
+- dev promoted by GitOps to chart `0.1.3` and the signed GHCR images; Argo CD Synced and Healthy, and every pod's `imageID` matches the signed digest
+- Kyverno v1.20.0 enforcing in `platform-dev`, Pod Security `restricted`: `tests/policy-tests.sh` 7/7 there, 0/7 in the unguarded sandbox (the tests can fail)
 - release `v0.1.3`, checked from a laptop with no registry login:
   - both images signed by `charts.yml@refs/tags/v0.1.3` (keyless, public Rekor log)
   - CycloneDX SBOM attestations verify: backend-api 97 components, node-api 21

@@ -1,0 +1,16 @@
+# Namespaces and their guardrails belong to the platform team, not to the applications in them.
+# The "platform" AppProject may not create or change cluster-scoped objects such as Namespaces,
+# so tenants can't relax their own Pod Security level or opt out of the image policy.
+# Applied by a platform admin (kubectl apply -f gitops/namespaces.yaml), like the ApplicationSet.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-dev
+  labels:
+    # Pod Security Admission, built into Kubernetes: refuse pods that aren't "restricted"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.37
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+    # Kyverno policies/require-signed-images.yaml: only images signed by the release workflow
+    policy.platform/signed-images: required
