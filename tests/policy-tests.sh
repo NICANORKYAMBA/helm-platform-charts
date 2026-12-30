@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Admission tests for the platform-dev guardrails (docs/14). Needs a cluster with Kyverno,
-# policies/require-signed-images.yaml and gitops/namespaces.yaml applied.
+# Admission tests for the platform-dev guardrails (docs/14, docs/16). Needs a cluster with
+# Kyverno, both policies in policies/ and gitops/namespaces.yaml applied. The Harbor cases run
+# only if the in-cluster Harbor and Tekton Chains are installed (docs/16); they find their images
+# from the TaskRuns in platform-ci, so they follow whatever the pipeline last built.
 # Every case is a server-side dry run: the API server and its webhooks decide, nothing is created.
 set -uo pipefail
 
@@ -34,6 +36,27 @@ expect_deny  "a digest nobody published is refused"            "$G/node-api@sha2
 expect_deny  "a tag that doesn't exist is refused"             "$G/node-api:9.9.9"                       "require-signed-images"
 expect_deny  "signed image run privileged as root is refused by Pod Security" "$G/node-api:1.0.1" "violates PodSecurity" \
   "{\"spec\":{\"containers\":[{\"name\":\"c\",\"image\":\"$G/node-api:1.0.1\",\"securityContext\":{\"privileged\":true,\"runAsUser\":0}}]}}"
+
+H=harbor.harbor.svc.cluster.local/platform
+# image of the newest TaskRun whose Chains status is $1 (true: signed; failed: pushed, never signed)
+built() {
+  kubectl -n platform-ci get taskruns -o json 2>/dev/null | jq -r --arg s "$1" \
+    '[.items | sort_by(.metadata.creationTimestamp)[] | select(.metadata.annotations["chains.tekton.dev/signed"] == $s)
+      | .status.results[]? | select(.name == "IMAGE_URL") | .value] | last // empty'
+}
+signed=$(built true); unsigned=$(built failed)
+if [[ -n $signed ]]; then
+  echo "Harbor images (Tekton Chains)"
+  expect_admit "image signed by Tekton Chains is admitted and pinned ($signed)" "$signed"
+  expect_deny  "a digest Chains never signed is refused" "${signed%%:*}@sha256:$(printf x | sha256sum | cut -d' ' -f1)" "require-chains-signed-images"
+  [[ -n $unsigned ]] && expect_deny "image pushed to Harbor but never signed is refused ($unsigned)" "$unsigned" "must be signed by Tekton Chains"
+  expect_deny  "image in another Harbor project needs the release signature" \
+    "harbor.harbor.svc.cluster.local/platform-signatures/chains:latest" "require-signed-images"
+  expect_deny  "a signed Harbor image does not carry an unsigned one in the same pod" "$signed" "must be signed by the release workflow" \
+    "$(restricted "$signed" | jq -c '.spec.containers += [.spec.containers[0] | .name = "d" | .image = "nginxinc/nginx-unprivileged:1.27-alpine"]')"
+else
+  echo "Harbor images: skipped (no TaskRun signed by Tekton Chains in platform-ci)"
+fi
 
 echo
 echo "Passed: $pass  Failed: $fail"

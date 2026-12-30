@@ -1,8 +1,17 @@
 # What runs pipelines in platform-ci (docs/16). Platform-owned, like namespaces.yaml.
 # The pipeline needs no Kubernetes API access, so its ServiceAccount token isn't mounted.
+#
+# secrets (not imagePullSecrets): Tekton Chains pushes each signature and provenance next to the
+# image, using registry credentials from the TaskRun's ServiceAccount. Since v0.30.0 it reads only
+# this "secrets" list and ignores imagePullSecrets (IgnorePullSecrets in its OCI storage code, so
+# a pull-only credential is never chosen for a push). Its authentication doc still describes
+# imagePullSecrets; with those, Chains asked Harbor for a token anonymously and got 401
+# (docs/16, section 7).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: pipeline
   namespace: platform-ci
 automountServiceAccountToken: false
+secrets:
+  - name: harbor-push

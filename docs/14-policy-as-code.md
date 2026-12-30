@@ -34,6 +34,8 @@ helm upgrade --install kyverno oci://ghcr.io/kyverno/charts/kyverno --version 3.
   -n kyverno --create-namespace --wait
 ```
 
+(Chapter 16 adds [`cluster/kyverno/values.yaml`](../cluster/kyverno/values.yaml) with `-f`, so Kyverno trusts the lab Harbor's CA.)
+
 Four controllers start: admission (the webhook that matters here), background, cleanup and reports. This is a single-replica lab install. In production the admission controller runs 3 replicas, because the policy fails closed when Kyverno crashes (section 6).
 
 ## 3. The policy, line by line

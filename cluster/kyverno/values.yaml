@@ -1,0 +1,21 @@
+# Kyverno chart 3.10.0 values (docs/16, section 8). Only what differs from the chart defaults:
+# the admission controller has to reach Harbor over HTTPS to check signatures, and Harbor's
+# certificate comes from the lab CA (cluster/harbor/tls.sh).
+#
+# Not admissionController.caCertificates: that replaces the system CA bundle, and the
+# keyless checks in policies/require-signed-images.yaml still need the public roots to reach
+# ghcr.io and Rekor. Go reads every directory in SSL_CERT_DIR in addition to the system
+# bundle, so the lab CA is added beside it instead.
+admissionController:
+  extraVolumes:
+    - name: harbor-ca
+      configMap:
+        name: harbor-ca            # created in kyverno by cluster/harbor/tls.sh
+  extraVolumeMounts:
+    - name: harbor-ca
+      mountPath: /etc/harbor-ca
+      readOnly: true
+  container:
+    extraEnvVars:
+      - name: SSL_CERT_DIR
+        value: /etc/ssl/certs:/etc/harbor-ca

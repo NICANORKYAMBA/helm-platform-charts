@@ -7,10 +7,13 @@
 expose:
   type: clusterIP
   tls:
-    enabled: false          # lab only: plain HTTP inside the cluster (docs/16, what this doesn't cover)
+    enabled: true
+    certSource: secret      # created by cluster/harbor/tls.sh, signed by the lab CA (docs/16, section 6)
+    secret:
+      secretName: harbor-tls
   clusterIP:
     name: harbor
-externalURL: http://harbor.harbor.svc.cluster.local
+externalURL: https://harbor.harbor.svc.cluster.local
 
 existingSecretAdminPassword: harbor-admin
 existingSecretAdminPasswordKey: HARBOR_ADMIN_PASSWORD
