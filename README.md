@@ -113,6 +113,7 @@ No secret is ever in values or git. A service names a **path in Vault**, and Ext
 | Vault policy and Kubernetes auth role ([`cluster/vault/configure.sh`](cluster/vault/configure.sh)) | platform / security | dev's reader may only `read` `secret/data/platform/dev/*`; only ServiceAccount `eso-vault` in `platform-dev`, audience `vault`, 15-minute tokens |
 | `SecretStore` + ServiceAccount ([`gitops/secret-stores.yaml`](gitops/secret-stores.yaml)) | platform | apps can't create stores or Secrets: the AppProject allows only `ExternalSecret` |
 | `ExternalSecret` (`externalSecret.key` in values) | the service | validated by the schema; can't be combined with `existingSecret` |
+| Developer Role ([`gitops/team-access.yaml`](gitops/team-access.yaml)) | platform | read and debug only: no Secrets, pod creation, exec, or ServiceAccount tokens. The built-in `edit` role could mint a token for `eso-vault` and read Vault directly; `make rbac-test` proves the gap is closed |
 
 ```yaml
 backend-api:
@@ -171,6 +172,7 @@ Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
 - dev promoted by GitOps to chart `0.1.3` and the signed GHCR images; Argo CD Synced and Healthy, and every pod's `imageID` matches the signed digest
 - Kyverno v1.20.0 enforcing in `platform-dev`, Pod Security `restricted`: `tests/policy-tests.sh` 7/7 there, 0/7 in the unguarded sandbox (the tests can fail)
 - Vault 2.2.2 and External Secrets 3.0.0 on minikube: backend-api in dev gets `API_KEY` and `DB_PASSWORD` from Vault; another namespace copying the store gets `403 namespace not authorized`, a prod path gets `403 permission denied`; the audit log holds 0 plaintext secret values; a rotation reaches the Secret at once and the pods after a restart
+- with the built-in `edit` role, a user minted a token for `eso-vault` and read the dev secret from Vault, logged as `eso-vault`; with the `platform-developer` Role the same attempt is refused, and `tests/rbac-tests.sh` passes 14/14
 - release `v0.1.3`, checked from a laptop with no registry login:
   - both images signed by `charts.yml@refs/tags/v0.1.3` (keyless, public Rekor log)
   - CycloneDX SBOM attestations verify: backend-api 97 components, node-api 21

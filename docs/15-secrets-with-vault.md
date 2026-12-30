@@ -160,7 +160,46 @@ ESO delivers a new value within one `refreshInterval`, or at once with `kubectl 
 
 Rotate in this order: add the new credential at the target system, put it in Vault, roll the pods, then revoke the old one. Never revoke first.
 
-## 8. What this doesn't cover yet
+## 8. Who else can log in as eso-vault?
+
+Vault trusts any valid token for ServiceAccount `eso-vault` in `platform-dev` with audience `vault`. ESO is the intended holder, but anyone allowed to `create serviceaccounts/token` in the namespace can mint one. The built-in **`edit` role allows it**, and `edit` is what teams are usually given in "their" namespace.
+
+Tested in `platform-dev` with a temporary `edit` binding for a test user, removed straight after:
+
+```bash
+kubectl -n platform-dev create rolebinding tmp-edit-demo --clusterrole=edit --user=edit-demo
+kubectl -n platform-dev create token eso-vault --audience=vault --duration=10m --as=edit-demo \
+  | kubectl -n vault exec -i vault-0 -- sh -c 'VT=$(vault write -field=token auth/kubernetes/login role=platform-dev-eso jwt=-) &&
+      VAULT_TOKEN=$VT vault kv get -format=json secret/platform/dev/backend-api | grep -c DB_PASSWORD'
+# 1        logged in to Vault and read the dev secret (a count, never the value)
+kubectl -n platform-dev delete rolebinding tmp-edit-demo
+```
+
+Vault's audit log records that read as `eso-vault` in `platform-dev`, not as the person. And the token reaches **every path the role allows**, including keys no ExternalSecret has synced.
+
+`edit` already reveals Secret values in other ways. Each of these needs closing for the Vault boundary to mean anything:
+
+| Permission (all in `edit`) | How it reveals secrets |
+|---|---|
+| `get`/`list secrets` | the values directly |
+| `create serviceaccounts/token` | a Vault login as `eso-vault`, as above |
+| `create pods` (or Deployments, Jobs…) | a pod mounts any Secret in the namespace and prints it |
+| `create pods/exec` | reads the env and files of running pods |
+
+**The fix: [`gitops/team-access.yaml`](../gitops/team-access.yaml).** It is a platform-owned Role, `platform-developer`, bound to the group `platform-dev:developers`. In a GitOps namespace, changes arrive through git and Argo CD, so people only need to look and debug. The Role allows read access to workloads, pods, logs, events, ConfigMaps and ExternalSecret status, plus port-forward. It leaves out all four permissions in the table. [`tests/rbac-tests.sh`](../tests/rbac-tests.sh) (`make rbac-test`) checks 14 cases as an impersonated group member, and ends with the real attack:
+
+```text
+  PASS  developers can't get secrets
+  PASS  developers can't create pods
+  PASS  developers can't create pods/exec
+  PASS  developers can't create serviceaccounts/token
+  PASS  minting a Vault token for eso-vault is refused
+Passed: 14  Failed: 0
+```
+
+CI runs the same tests on the kind cluster. Before the Role was applied, 6 of the 14 failed.
+
+## 9. What this doesn't cover yet
 
 | Gap | Next step |
 |---|---|
@@ -170,6 +209,8 @@ Rotate in this order: add the new credential at the target system, put it in Vau
 | Rotation needs a manual restart | Reloader, or dynamic secrets |
 | Vault image unsigned, with known findings | a risk acceptance with an expiry, and an upgrade when HashiCorp ships a fix |
 | Root token kept for the lab | revoke it after setup; give people their own login (OIDC) with narrow policies |
+| Anyone with a pod in the cluster can reach Vault's API | a NetworkPolicy that admits only the `external-secrets` namespace to Vault (needs a CNI that enforces it) |
+| Platform admins and `cluster-admin` can still mint tokens | that's expected. Keep the group small, and alert on `serviceaccounts/token` requests for `eso-vault` from anyone but ESO (API server audit log) |
 
 ## Interview questions
 
@@ -181,6 +222,9 @@ With a short-lived ServiceAccount token for audience `vault`. Vault checks it wi
 
 **Could another team read dev's secrets by copying the SecretStore?**
 No, and it was tested: the same ServiceAccount name in another namespace gets `403 namespace not authorized`. Inside dev, asking for a prod path gets `403 permission denied`.
+
+**Your developers have `edit` in their namespace. Is the Vault boundary still safe?**
+No. `edit` can create tokens for any ServiceAccount there, so a developer can mint one for the ESO ServiceAccount and log in to Vault as it, reading every path its role allows. Vault logs the read as the ServiceAccount, not the person. That was tested here. In a GitOps namespace, give people a read-and-debug role without `secrets`, `serviceaccounts/token`, `pods/exec` or pod creation, and test it with `kubectl auth can-i --as`.
 
 **You rotated a password and the app still uses the old one. Why?**
 Environment variables are read at container start. ESO updated the Secret, but the pods need to restart. Use Reloader, file mounts the app re-reads, or dynamic secrets.
