@@ -103,6 +103,23 @@ backend-api:
 
 `creationPolicy: Owner` makes the Secret belong to the ExternalSecret, so deleting the ExternalSecret deletes the Secret. That was tested: the Secret was gone seconds later.
 
+### Validating a kind Kubernetes doesn't know
+
+CI checks every rendered manifest with kubeconform. kubeconform ships schemas for built-in kinds only, so the first CI run of this change failed with `could not find schema for ExternalSecret`. There are two fixes:
+
+- `-ignore-missing-schemas` turns the check green by skipping every CRD kind. A misspelled field in an ExternalSecret would then reach the cluster unseen. Rejected.
+- Give kubeconform the real schema. [schema/crds/external-secrets.io/externalsecret_v1.json](../schema/crds/external-secrets.io/externalsecret_v1.json) is the `openAPIV3Schema` of the v1 CRD that ESO 3.0.0 installed in the cluster.
+
+CRD schemas leave objects open (unknown fields are allowed), so `-strict` had nothing to enforce at first: `refreshIntervall:` passed. The committed copy closes every object that declares its properties (`additionalProperties: false`), which is how kubeconform's built-in strict schemas work. Both negative tests now fail as they should:
+
+| Change to the rendered ExternalSecret | Result |
+|---|---|
+| none | valid |
+| `refreshInterval` misspelled as `refreshIntervall` | invalid at `/spec` |
+| `creationPolicy: Sometimes` | invalid at `/spec/target/creationPolicy` (not in the enum) |
+
+Regenerate the file when upgrading ESO (the command is in the file's `$comment`), or the check validates against an old API.
+
 ## 5. Proving the boundaries
 
 Each attempt was run on the cluster, and the reasons come from Vault itself:

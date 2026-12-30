@@ -34,9 +34,15 @@ jobs:
       - name: Validate rendered manifests against the Kubernetes API schemas
         run: |
           curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          # Built-in kinds use kubeconform's default schemas. CRD kinds (ESO's
+          # ExternalSecret) use schemas committed under schema/crds/, generated
+          # from the CRD version the cluster runs. Skipping unknown kinds with
+          # -ignore-missing-schemas would let a broken ExternalSecret through.
           for env in dev prod; do
             helm template platform charts/platform -f "environments/$env.yaml" \
-              | ./kubeconform -strict -summary -kubernetes-version 1.33.0 -
+              | ./kubeconform -strict -summary -kubernetes-version 1.33.0 \
+                  -schema-location default \
+                  -schema-location 'schema/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
           done
       - name: Scan rendered manifests for misconfigurations (fail on HIGH and CRITICAL)
         run: |
