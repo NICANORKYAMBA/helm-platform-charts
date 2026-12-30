@@ -1,0 +1,12 @@
+{
+  "name": "node-api",
+  "version": "1.0.0",
+  "description": "Sample Node.js API used to exercise the Helm charts",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": ["kubernetes", "helm"],
+  "author": "Nicanor Kyamba",
+  "license": "MIT"
+}

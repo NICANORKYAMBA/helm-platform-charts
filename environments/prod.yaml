@@ -1,0 +1,36 @@
+# Production: images from the private registry, autoscaling, TLS ingress, secrets from the secrets platform
+global:
+  environment: prod
+  imageRegistry: registry.example.com/platform
+
+backend-api:
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+  pdb:
+    minAvailable: 2
+  existingSecret: backend-api-secrets
+  networkPolicy:
+    allowNamespaces: [ingress-nginx]
+  ingress:
+    enabled: true
+    className: nginx
+    host: api.example.com
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt
+    tls:
+      secretName: backend-api-tls
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
+node-api:
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+  pdb:
+    minAvailable: 2
+  networkPolicy:
+    allowNamespaces: [ingress-nginx]

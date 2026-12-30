@@ -1,0 +1,5 @@
+# Built by helm dependency build/update
+charts/*/charts/
+charts/*/Chart.lock
+*.tgz
+kubeconform

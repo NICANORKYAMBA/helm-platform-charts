@@ -1,0 +1,69 @@
+name: charts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint, render and template controls
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
+      - name: Chart tests
+        run: ./tests/run-tests.sh
+      - name: Validate rendered manifests against the Kubernetes API schemas
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          for env in dev prod; do
+            helm template platform charts/platform -f "environments/$env.yaml" \
+              | ./kubeconform -strict -summary -kubernetes-version 1.33.0 -
+          done
+
+  deploy:
+    name: Install on a kind cluster and run helm test
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: charts
+      - name: Build and load images
+        run: |
+          docker build -t backend-api:1.0.0 apps/backend-api
+          docker build -t node-api:1.0.0 apps/node-api
+          kind load docker-image backend-api:1.0.0 node-api:1.0.0 --name charts
+      - name: Install
+        run: |
+          helm dependency build charts/backend-api
+          helm dependency build charts/node-api
+          helm dependency build charts/platform
+          helm upgrade --install platform charts/platform -n platform-dev --create-namespace \
+            -f environments/dev.yaml --wait --timeout 5m
+      - name: Verify
+        run: |
+          kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n platform-dev
+          helm test platform -n platform-dev --logs
+      - name: Upgrade and roll back
+        run: |
+          helm upgrade platform charts/platform -n platform-dev -f environments/dev.yaml \
+            --set backend-api.config.APP_ENV=staging --wait
+          test "$(kubectl exec -n platform-dev deploy/platform-backend-api -- printenv APP_ENV)" = staging
+          helm rollback platform 1 -n platform-dev --wait
+          test "$(kubectl exec -n platform-dev deploy/platform-backend-api -- printenv APP_ENV)" = development
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods,events -n platform-dev
+          kubectl describe pods -n platform-dev

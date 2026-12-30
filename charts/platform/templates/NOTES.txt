@@ -1,0 +1,13 @@
+Platform {{ .Chart.Version }} installed as "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}"{{ with .Values.global.environment }} ({{ . }}){{ end }}.
+
+Services:
+{{- if index .Values "backend-api" "enabled" }}
+  - backend-api: http://{{ .Release.Name }}-backend-api.{{ .Release.Namespace }}.svc
+{{- end }}
+{{- if index .Values "node-api" "enabled" }}
+  - node-api:    http://{{ .Release.Name }}-node-api.{{ .Release.Namespace }}.svc
+{{- end }}
+
+Verify the release:
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+  kubectl rollout status deploy -l app.kubernetes.io/instance={{ .Release.Name }} -n {{ .Release.Namespace }}

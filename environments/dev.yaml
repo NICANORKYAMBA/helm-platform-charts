@@ -1,0 +1,17 @@
+# Development: small footprint, local images
+global:
+  environment: dev
+
+backend-api:
+  replicaCount: 2
+  config:
+    APP_ENV: development
+    APP_VERSION: "1.0.0"
+
+node-api:
+  replicaCount: 2
+  config:
+    ENVIRONMENT: development
+    VERSION: "1.0.0"
+    APP_NAME: node-api
+    CACHE_ENABLED: "true"

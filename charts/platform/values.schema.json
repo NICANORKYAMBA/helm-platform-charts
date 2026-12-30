@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Platform umbrella values",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "partOf": { "type": "string", "minLength": 1 },
+        "environment": { "enum": ["", "dev", "staging", "prod"] },
+        "imageRegistry": { "type": "string" }
+      }
+    },
+    "backend-api": { "type": "object" },
+    "node-api": { "type": "object" }
+  }
+}

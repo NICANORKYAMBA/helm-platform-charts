@@ -1,0 +1,12 @@
+# Settings every service inherits
+global:
+  partOf: platform
+  environment: ""        # set per environment, e.g. dev or prod
+  imageRegistry: ""      # e.g. harbor.example.com/platform or an ECR registry
+
+# Each service is a subchart. Only overrides go here; the defaults live in the service's own chart.
+backend-api:
+  enabled: true
+
+node-api:
+  enabled: true
