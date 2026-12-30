@@ -111,6 +111,19 @@ jobs:
           kubectl apply -f tests/fixtures/fake-secret-store.yaml
           kubectl wait -n platform-dev secretstore/vault --for=condition=Ready --timeout=2m
           kubectl apply -f gitops/team-access.yaml
+      - name: Install the ServiceMonitor and PrometheusRule CRDs
+        run: |
+          # dev.yaml turns on monitoring. CI runs no Prometheus, but the API server must know the
+          # kinds, and then validates the chart's objects against them. The CRDs come from the
+          # chart archive cluster/monitoring/install.sh verifies, checked against the same SHA-256.
+          v=$(sed -n 's/^VERSION=//p' cluster/monitoring/install.sh)
+          sum=$(sed -n 's/^SHA256=//p' cluster/monitoring/install.sh)
+          curl -fsSL -o kps.tgz "https://github.com/prometheus-community/helm-charts/releases/download/kube-prometheus-stack-$v/kube-prometheus-stack-$v.tgz"
+          echo "$sum  kps.tgz" | sha256sum -c
+          tar xzf kps.tgz kube-prometheus-stack/charts/crds/crds/crd-servicemonitors.yaml \
+                          kube-prometheus-stack/charts/crds/crds/crd-prometheusrules.yaml
+          kubectl apply --server-side -f kube-prometheus-stack/charts/crds/crds/
+          kubectl wait --for=condition=Established crd/servicemonitors.monitoring.coreos.com crd/prometheusrules.monitoring.coreos.com --timeout=1m
       - name: Install
         run: |
           helm dependency build charts/backend-api
@@ -130,6 +143,8 @@ jobs:
             n="$(kubectl exec -n platform-dev deploy/platform-backend-api -- printenv "$k" | tr -d '\n' | wc -c)"
             echo "$k: $n characters"; test "$n" -gt 0
           done
+          # dev's monitoring objects were accepted by the API server (docs/17)
+          test "$(kubectl get servicemonitors,prometheusrules -n platform-dev -o name | wc -l)" -eq 4
           ./tests/rbac-tests.sh
       - name: Upgrade and roll back
         run: |
