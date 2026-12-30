@@ -1,0 +1,110 @@
+# Encrypted etcd snapshots, every 6 hours, to the off-cluster store (docs/19, section 2).
+# Applied by cluster/dr/install.sh, which also creates the Secret and ConfigMap used here.
+#
+# etcd holds every object in the cluster, and in this cluster Secrets are NOT encrypted at rest
+# (no --encryption-provider-config): a snapshot contains every Secret in plaintext. So the
+# snapshot is encrypted with age, to a PUBLIC key, before it leaves the node. The job can encrypt
+# but never decrypt; the private key stays offline (~/.dr-lab/age-backup.key in the lab).
+#
+#   snapshot (etcd image)    etcdctl snapshot save, with the healthcheck client certificate
+#   verify   (etcd image)    etcdutl snapshot status: refuses a corrupt snapshot
+#   upload   (aws-cli)       check the pinned age binary, encrypt, drop the plaintext, upload
+#                            the .age file and its SHA-256 with a key that can only write to
+#                            bucket etcd-backups
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: etcd-backup
+  namespace: kube-system
+  labels: {app.kubernetes.io/name: etcd-backup, app.kubernetes.io/part-of: platform-dr}
+spec:
+  schedule: "17 */6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: etcd-backup}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          # etcd runs on the control-plane node; its certificates are on that node's disk
+          nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+          tolerations:
+            - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+          securityContext:
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: snapshot
+              image: registry.k8s.io/etcd:3.7.0-0@sha256:6ecefbe2510c4a30573a62a4d6dd175acf881ca67003fcd91849a16df7a724d5
+              command:
+                - etcdctl
+                - --endpoints=https://$(NODE_IP):2379
+                - --cacert=/certs/ca.crt
+                - --cert=/certs/healthcheck-client.crt
+                - --key=/certs/healthcheck-client.key
+                - snapshot
+                - save
+                - /work/etcd.db
+              env:
+                - name: NODE_IP
+                  valueFrom: {fieldRef: {fieldPath: status.hostIP}}
+              securityContext: &hardened
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+              volumeMounts:
+                - {name: etcd-certs, mountPath: /certs, readOnly: true}
+                - {name: work, mountPath: /work}
+            - name: verify
+              image: registry.k8s.io/etcd:3.7.0-0@sha256:6ecefbe2510c4a30573a62a4d6dd175acf881ca67003fcd91849a16df7a724d5
+              command: [etcdutl, snapshot, status, /work/etcd.db, -w, table]
+              securityContext: *hardened
+              resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+              volumeMounts:
+                - {name: work, mountPath: /work}
+          containers:
+            - name: upload
+              image: amazon/aws-cli:2.44.10@sha256:6666d51cf623c206e4539b35bcedffa80114c2440a0322bf268921e7565b8ec9
+              command:
+                - sh
+                - -ec
+                - |
+                  echo "$AGE_SHA256  /tools/age" | sha256sum -c -
+                  ts=$(date -u +%Y%m%dT%H%M%SZ)
+                  /tools/age -R /recipients/recipients.txt -o /work/etcd.db.age /work/etcd.db
+                  rm -f /work/etcd.db
+                  (cd /work && sha256sum etcd.db.age > etcd.db.age.sha256)
+                  dest="s3://etcd-backups/$CLUSTER/$ts"
+                  aws s3 cp --only-show-errors /work/etcd.db.age "$dest/etcd.db.age"
+                  aws s3 cp --only-show-errors /work/etcd.db.age.sha256 "$dest/etcd.db.age.sha256"
+                  echo "uploaded $dest/etcd.db.age ($(wc -c < /work/etcd.db.age) bytes, $(cut -c1-16 /work/etcd.db.age.sha256))"
+              env:
+                - {name: CLUSTER, value: minikube}
+                - {name: AGE_SHA256, value: 6626cb0c408c915ed7a0142e07a372407b7026acc851ae9850bdfed17f5707af}   # age v1.4.0 linux/amd64
+                - {name: AWS_ENDPOINT_URL, value: "http://192.168.49.1:8333"}
+                - {name: AWS_DEFAULT_REGION, value: us-east-1}
+                - {name: HOME, value: /work}       # aws-cli writes its cache under $HOME
+              envFrom:
+                - secretRef: {name: etcd-backup-s3}  # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+              securityContext: *hardened
+              resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 512Mi}}
+              volumeMounts:
+                - {name: work, mountPath: /work}
+                - {name: tools, mountPath: /tools, readOnly: true}
+                - {name: recipients, mountPath: /recipients, readOnly: true}
+          volumes:
+            - name: etcd-certs
+              hostPath: {path: /var/lib/minikube/certs/etcd, type: Directory}
+            - name: tools                       # the age binary, put there and hash-checked by install.sh
+              hostPath: {path: /var/lib/minikube/dr-tools, type: Directory}
+            - name: recipients                  # public key(s) only
+              configMap: {name: etcd-backup-recipients}
+            - name: work
+              emptyDir: {sizeLimit: 1Gi}

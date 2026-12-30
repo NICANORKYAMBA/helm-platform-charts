@@ -27,9 +27,13 @@ apps/                           the two sample services and their Dockerfiles
 tests/run-tests.sh              lint, render and guardrail tests
 tests/slo-tests.sh              promtool unit tests for the SLO recording rules and burn-rate alerts
 tests/falco-*.sh                Falco rules: static check (CI) and live detection tests
+tests/*-restore-test.sh         restore the newest etcd and Vault backups into throwaway copies (docs/19)
+tests/velero-drill.sh           back up, delete and restore a namespace; verify its data (docs/19)
+tests/node-failure-drill.sh     power off a node, record what Kubernetes does, recover (docs/19)
 incident-response/              quarantine a pod, collect evidence, rotate its secrets (docs/18)
 tekton/                         in-cluster pipeline: build, scan, push to Harbor, signed by Chains (docs/16)
-cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor, the monitoring stack, Falco, and Kyverno values
+cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor, the monitoring stack, Falco, backups
+                                (cluster/dr: S3 store, etcd and Vault backup jobs, Velero), and Kyverno values
                                 on the lab cluster
 policies/                       Kyverno policies (signed images; CI pod security)
 docs/                           the learning guide, and the solution to its exercise
@@ -167,6 +171,18 @@ make falco-test     # each rule fires; normal work, including the image's own st
 ./incident-response/rotate-secrets.sh platform-dev platform-backend-api platform-backend-api API_KEY DB_PASSWORD
 ```
 
+## Backup and disaster recovery
+
+Backups go to an S3 store outside the cluster, with one key per bucket. etcd snapshots are encrypted on the node with age, because etcd here isn't encrypted at rest and a snapshot holds every Secret. Vault is backed up with raft snapshots by its own least-privileged role, and namespaces with their volume data by Velero and Kopia. Every backup has a restore test, and a namespace drill proves its data came back unmodified (a hash chain). A node-failure drill powers off a worker and records what Kubernetes does and doesn't do. See [chapter 19](docs/19-backup-and-disaster-recovery.md), with findings, RTO/RPO and four runbooks.
+
+```bash
+make dr-store dr              # S3 store on the host; etcd and Vault backup jobs; Velero and its schedules
+make etcd-restore-test        # newest etcd backup: decrypt, restore into a throwaway etcd, read it back
+make vault-restore-test       # newest Vault snapshot into a throwaway Vault; a secret's fingerprint matches
+make velero-drill             # back up drtest, delete it, restore it, verify every record
+make node-failure-drill       # disruptive: power off minikube-m02, then recover
+```
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -247,6 +263,10 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - `tests/falco-tests.sh` 8/8 in scope, and the detections fail out of scope (the tests can fail)
 - incident drill in `platform-dev`: all five attacker steps detected within a second, the three CRITICAL ones paged; the pod was quarantined (replacement Running in 23 s, egress and ingress blocked, Argo CD Healthy), evidence collected with checksums, `API_KEY` and `DB_PASSWORD` rotated and verified in every new pod
 - the drill found and fixed: the signed-image policy blocking the quarantine (it re-verified on label changes and timed out), `kubectl debug` admitting an unsigned image, and a false positive on every backend-api start
+
+- backups: etcd every 6 h (age-encrypted, restore test 7/7 in 6 s), Vault every 6 h (restore test 8/8 in 20 s: restored secret matches the cluster), Velero `cluster-resources` (1,257 objects in 10 s) and `drtest-data`
+- Velero drill 10/10: namespace and volume deleted, restored and serving in 65 s, the data's hash chain intact. The first two runs failed and found that hardening broke Kopia (`$HOME`), and that Velero skips every local-path (hostPath) volume while reporting the backup Completed
+- node failure (power off a worker): stateless service down ~6 m 45 s because both replicas were on that node; Vault down until the node returned (node-local volume); recovered with the out-of-service taint and a Vault unseal; fsync'd data intact
 
 CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
 

@@ -1,0 +1,75 @@
+# Velero 1.18.2 (chart velero 12.2.6) for namespace backups to the off-cluster store (docs/19, section 3).
+# Installed by cluster/dr/install.sh, which checks the chart's SHA-256 (the chart has no provenance
+# file and the images are unsigned: pinned by digest instead, recorded as a risk in docs/19).
+image:
+  repository: velero/velero
+  tag: v1.18.2
+  digest: sha256:37396519f399536e5f01427d723565ae69294ec3fb5625cf1c87c09eaa9de16b
+
+initContainers:
+  - name: velero-plugin-for-aws
+    image: velero/velero-plugin-for-aws:v1.14.5@sha256:10e721576fcdad8b3cf2824015f8bab859d86282bb70f4492be80bec00ff5d84
+    imagePullPolicy: IfNotPresent
+    volumeMounts:
+      - {mountPath: /target, name: plugins}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: [ALL]}
+
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {memory: 512Mi}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  seccompProfile: {type: RuntimeDefault}
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}
+
+configuration:
+  uploaderType: kopia
+  # Kopia writes its repository config under $HOME. As uid 65534 (nobody) HOME is /nonexistent and
+  # the root filesystem is read-only, so every volume backup failed ("mkdir /nonexistent: read-only
+  # file system") while the Backup only reported PartiallyFailed. /scratch is the chart's emptyDir.
+  # The chart adds these variables to both the server and the node agent.
+  extraEnvVars:
+    - {name: HOME, value: /scratch}
+  backupStorageLocation:
+    - name: default
+      provider: aws
+      bucket: velero
+      default: true
+      config:
+        region: us-east-1
+        s3ForcePathStyle: "true"
+        s3Url: http://192.168.49.1:8333      # SeaweedFS on the host, outside the cluster
+        checksumAlgorithm: ""                # AWS SDK v2's default CRC32 checksums aren't accepted by every S3 server
+  volumeSnapshotLocation: []                # no cloud-provider snapshots; see the note on the node agent
+
+credentials:
+  useSecret: true
+  existingSecret: velero-s3                  # key "cloud", AWS credentials-file format; created by install.sh
+
+snapshotsEnabled: false
+backupsEnabled: true
+
+# File-system backup of pod volumes (Kopia): the node agent copies the files to the S3 store, so the
+# data leaves the cluster. It skips hostPath PVs, which is every PV of the default local-path class:
+# those must use csi-hostpath-sc or an application-level backup (docs/19). CSI snapshots exist here
+# (csi-hostpath-snapclass) but stay on the node; on EKS use EBS CSI snapshots with snapshotMoveData.
+# The node agent reads every pod's volumes from the host, so namespace velero is privileged
+# (gitops/namespaces.yaml).
+deployNodeAgent: true
+nodeAgent:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 1Gi}
+
+kubectl:
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: {drop: [ALL]}
