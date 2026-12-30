@@ -157,7 +157,14 @@ jobs:
           docker build -t "$ref" --build-arg APP_VERSION="${{ steps.ref.outputs.tag }}" "apps/${{ matrix.app }}"
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
             --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$ref"
-          docker push "$ref"
+          # GHCR has denied a valid push intermittently (see docs/13, section 6). Pushing the same
+          # local image again is safe: same digest, and blobs already uploaded are skipped.
+          for attempt in 1 2 3; do
+            docker push "$ref" && break
+            [ "$attempt" = 3 ] && { echo "::error::push failed 3 times"; exit 1; }
+            echo "::warning::push attempt $attempt failed, retrying in $((attempt * 20))s"
+            sleep $((attempt * 20))
+          done
           digest=$(docker image inspect "$ref" --format '{{index .RepoDigests 0}}' | cut -d@ -f2)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Sign the image (keyless, by digest)
