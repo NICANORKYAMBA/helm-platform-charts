@@ -11,7 +11,8 @@ Helm charts for onboarding services onto a Kubernetes platform the same way ever
 ```
 charts/
   platform-lib/   library chart: Deployment, Service, ServiceAccount, ConfigMap, Ingress,
-                  HPA, PodDisruptionBudget, NetworkPolicy, helm test, plus validation rules
+                  HPA, PodDisruptionBudget, NetworkPolicy, helm test, ServiceMonitor and
+                  SLO rules, plus validation rules
   backend-api/    service chart (Python, Flask and gunicorn); templates are one-line includes
   node-api/       service chart (Node.js); same values contract as backend-api
   platform/       umbrella chart; both services as dependencies with on/off conditions
@@ -24,8 +25,10 @@ gitops/                         Argo CD AppProject, OCI repository and Applicati
 scripts/publish-charts.sh       package all charts in dependency order and push to an OCI registry
 apps/                           the two sample services and their Dockerfiles
 tests/run-tests.sh              lint, render and guardrail tests
+tests/slo-tests.sh              promtool unit tests for the SLO recording rules and burn-rate alerts
 tekton/                         in-cluster pipeline: build, scan, push to Harbor, signed by Chains (docs/16)
-cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor and Kyverno values on the lab cluster
+cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor, the monitoring stack, and Kyverno values
+                                on the lab cluster
 policies/                       Kyverno policies (signed images; CI pod security)
 docs/                           the learning guide, and the solution to its exercise
 Makefile                        shortcuts: make help
@@ -137,6 +140,19 @@ For teams that can't build on GitHub, the same build, scan and push runs inside 
 | Harbor project `platform` ([`cluster/harbor/configure.sh`](cluster/harbor/configure.sh)) | pulls of images with any Critical finding, overwriting or deleting a tag, and pushes by the pipeline's robot anywhere but `platform` and `platform-signatures` |
 | Kyverno [`require-chains-signed-images`](policies/require-chains-signed-images.yaml) | running a Harbor image in `platform-dev` that Tekton Chains didn't sign, such as one pushed around the pipeline. `make policy-test`: 12 cases |
 
+## Observability and SLOs
+
+Both services export request counts and latency per route. A service turns on `monitoring.enabled` and `monitoring.slo` in its values, and the library renders a ServiceMonitor and a PrometheusRule: SLO recording rules over seven windows, and multiwindow burn-rate alerts. A fast burn pages, a slow burn opens a ticket, and an inhibit rule keeps one incident from doing both. The rules are unit-tested with promtool (`make slo-test`) and were proven with a fault-injection drill. The stack is kube-prometheus-stack, installed only after its chart's PGP signature checks out. See [chapter 17](docs/17-observability-and-slos.md).
+
+```yaml
+monitoring:
+  enabled: true
+  slo:
+    enabled: true
+    availability: 99.5           # % of requests that are not a 5xx
+    latency: {threshold: 0.3, target: 99}
+```
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -144,7 +160,8 @@ For teams that can't build on GitHub, the same build, scan and push runs inside 
 ## Run it
 
 ```bash
-./tests/run-tests.sh                                   # 41 checks: lint, renders, guardrails
+./tests/run-tests.sh                                   # 57 checks: lint, renders, guardrails
+./tests/slo-tests.sh                                   # SLO alert rules, unit-tested with promtool
 
 # local cluster (minikube shown)
 minikube image build --all -t backend-api:1.0.1 apps/backend-api
@@ -201,6 +218,15 @@ Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
   - SLSA provenance verifies with `gh attestation verify`
   - charts `backend-api`, `node-api` and `platform` 0.1.3 signed and verified
 - publishing from a clean checkout skips versions already in the registry, and the umbrella pulled back from the registry renders identically to the local chart
+
+Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17.0):
+
+- the chart's checksum and PGP signature verified before install (`Signed by: Prometheus Community Helm Charts`); all nine images pinned by digest, 0 fixable Critical in each
+- images built by the Tekton pipeline and signed by Chains, installed in a namespace with Pod Security `restricted` and Kyverno's signed-image rule, pulling from Harbor with the chart's new `imagePullSecrets`
+- 4 of 4 targets up; real traffic counted per route, and probe and scrape traffic kept out of the SLO
+- 30% of backend-api requests failed on purpose while both pods stayed Ready: `SLOErrorBudgetBurnFast` fired 3 minutes later and reached the `page` receiver, and the slow-burn ticket was inhibited
+- the drill found that with zero errors the availability SLI read "no data" instead of 0; fixed, with a regression test that fails without the fix
+- `tests/slo-tests.sh`: 20 rules, 8 promtool test cases, SUCCESS
 
 CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
 

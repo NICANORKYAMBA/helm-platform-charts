@@ -44,6 +44,16 @@ jobs:
                   -schema-location default \
                   -schema-location 'schema/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
           done
+          # ServiceMonitor, PrometheusRule (against the Prometheus Operator's CRD schemas) and
+          # imagePullSecrets, all switched on (docs/17)
+          helm template platform charts/platform --set 'global.imagePullSecrets[0].name=harbor-pull' \
+              --set backend-api.monitoring.enabled=true --set backend-api.monitoring.slo.enabled=true \
+              --set node-api.monitoring.enabled=true --set node-api.monitoring.slo.enabled=true \
+            | ./kubeconform -strict -summary -kubernetes-version 1.33.0 \
+                -schema-location default \
+                -schema-location 'schema/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
+      - name: Unit-test the SLO alert rules with promtool
+        run: ./tests/slo-tests.sh
       - name: Scan rendered manifests for misconfigurations (fail on HIGH and CRITICAL)
         run: |
           mkdir -p rendered

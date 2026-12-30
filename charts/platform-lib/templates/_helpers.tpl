@@ -54,6 +54,20 @@ environment: {{ . }}
 {{- end -}}
 
 {{/*
+Pull secrets: the umbrella's global.imagePullSecrets (they go with global.imageRegistry)
+plus the service's own, without duplicates, as a JSON list of names. The Secrets must already exist in the namespace;
+the chart only names them, so credentials never pass through Helm values.
+*/}}
+{{- define "platform-lib.imagePullSecretNames" -}}
+{{- $global := include "platform-lib.global" . | fromYaml -}}
+{{- $names := list -}}
+{{- range concat ($global.imagePullSecrets | default list) (.Values.imagePullSecrets | default list) -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- toJson (uniq $names) -}}
+{{- end -}}
+
+{{/*
 Image reference. A registry set globally by the umbrella chart wins over the chart's own.
 Floating tags are refused: every release must be traceable to a pinned version or commit SHA.
 */}}

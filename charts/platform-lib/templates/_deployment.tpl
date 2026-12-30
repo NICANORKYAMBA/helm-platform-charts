@@ -39,6 +39,12 @@ spec:
     spec:
       serviceAccountName: {{ include "platform-lib.serviceAccountName" . }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
+      {{- with include "platform-lib.imagePullSecretNames" . | fromJsonArray }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- if .Values.topologySpread.enabled }}

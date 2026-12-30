@@ -10,7 +10,18 @@
       "properties": {
         "partOf": { "type": "string", "minLength": 1 },
         "environment": { "enum": ["", "dev", "staging", "prod"] },
-        "imageRegistry": { "type": "string" }
+        "imageRegistry": { "type": "string" },
+        "imagePullSecrets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$", "maxLength": 253 }
+            }
+          }
+        }
       }
     },
     "backend-api": { "type": "object" },

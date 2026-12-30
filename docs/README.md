@@ -1,6 +1,6 @@
 # Learning guide
 
-This guide teaches everything in the repository, from Helm basics to deploying published charts with Argo CD and securing the supply chain behind them. Work through it in order. Each chapter ends with commands to run, so you see every idea working on a real cluster, not just on the page.
+This guide teaches everything in the repository, from Helm basics to deploying published charts with Argo CD, securing the supply chain behind them, and knowing when they stop working. Work through it in order. Each chapter ends with commands to run, so you see every idea working on a real cluster, not just on the page.
 
 | # | Chapter | You will be able to |
 |---|---|---|
@@ -20,6 +20,7 @@ This guide teaches everything in the repository, from Helm basics to deploying p
 | 14 | [Policy as code](14-policy-as-code.md) | make the cluster admit only images signed by the release workflow (Kyverno), and only restricted pods (Pod Security) |
 | 15 | [Secrets from Vault](15-secrets-with-vault.md) | Vault stores the secrets, External Secrets copies them into Kubernetes, and each layer reaches only what it must; rotation and audit |
 | 16 | [Pipelines in the cluster: Tekton and Harbor](16-pipelines-and-registry.md) | build, scan and push images inside the cluster without privileged pods; a private registry over TLS that scans, blocks and keeps tags immutable; Tekton Chains signatures enforced at admission; the findings from testing it |
+| 17 | [Observability and SLOs](17-observability-and-slos.md) | instrument services, define SLOs and error budgets, alert on burn rate (page or ticket), unit-test the alerts, and prove them with a fault-injection drill |
 
 ## Before you start
 

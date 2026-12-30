@@ -1,0 +1,187 @@
+# promtool unit tests for the SLO rules (tests/slo-tests.sh, docs/17). Counters are cumulative
+# requests, one sample a minute: "0+540x90" means 540 more requests every minute for 90 minutes.
+rule_files:
+- rules.yaml
+evaluation_interval: 1m
+tests:
+- name: 10% errors for 90 minutes pages (fast burn); the ticket fires too, and Alertmanager inhibits it
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+540x90
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="500"}
+    values: 0+60x90
+  - series: http_request_duration_seconds_bucket{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",le="0.3"}
+    values: 0+600x90
+  - series: http_request_duration_seconds_count{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info"}
+    values: 0+600x90
+  alert_rule_test:
+  - eval_time: 75m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        slo: availability
+        service: platform-backend-api
+        namespace: platform-dev
+      exp_annotations:
+        summary: platform-backend-api is burning its availability error budget fast
+        description: 'At this rate the 30-day availability budget (99.5% objective) is gone in 5 days or less (14.4x: about 2 days). Page the on-call engineer.'
+        runbook_url: https://github.com/NICANORKYAMBA/helm-platform-charts/blob/main/docs/17-observability-and-slos.md#runbook-slo-burn
+  - eval_time: 75m
+    alertname: SLOErrorBudgetBurnSlow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        slo: availability
+        service: platform-backend-api
+        namespace: platform-dev
+      exp_annotations:
+        summary: platform-backend-api is using its availability error budget faster than it earns it
+        description: The 30-day availability budget (99.5% objective) will run out before the month ends. Open a ticket; this is not an emergency.
+        runbook_url: https://github.com/NICANORKYAMBA/helm-platform-charts/blob/main/docs/17-observability-and-slos.md#runbook-slo-burn
+- name: 2% errors for a day opens a ticket, no page (slow burn)
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+588x1500
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="500"}
+    values: 0+12x1500
+  - series: http_request_duration_seconds_bucket{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",le="0.3"}
+    values: 0+600x1500
+  - series: http_request_duration_seconds_count{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info"}
+    values: 0+600x1500
+  alert_rule_test:
+  - eval_time: 1470m
+    alertname: SLOErrorBudgetBurnSlow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        slo: availability
+        service: platform-backend-api
+        namespace: platform-dev
+      exp_annotations:
+        summary: platform-backend-api is using its availability error budget faster than it earns it
+        description: The 30-day availability budget (99.5% objective) will run out before the month ends. Open a ticket; this is not an emergency.
+        runbook_url: https://github.com/NICANORKYAMBA/helm-platform-charts/blob/main/docs/17-observability-and-slos.md#runbook-slo-burn
+  - eval_time: 1470m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts: []
+- name: 0.4% errors stays within budget
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+996x1500
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="500"}
+    values: 0+4x1500
+  - series: http_request_duration_seconds_bucket{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",le="0.3"}
+    values: 0+1000x1500
+  - series: http_request_duration_seconds_count{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info"}
+    values: 0+1000x1500
+  alert_rule_test:
+  - eval_time: 1470m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 1470m
+    alertname: SLOErrorBudgetBurnSlow
+    exp_alerts: []
+- name: failing probes and scrapes are not user traffic
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+600x90
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="500"}
+    values: 0+0x90
+  - series: http_request_duration_seconds_bucket{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",le="0.3"}
+    values: 0+600x90
+  - series: http_request_duration_seconds_count{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info"}
+    values: 0+600x90
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/health",code="500"}
+    values: 0+600x90
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/metrics",code="500"}
+    values: 0+600x90
+  alert_rule_test:
+  - eval_time: 75m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts: []
+- name: 20% of requests slower than 300 ms pages on latency
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+600x90
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="500"}
+    values: 0+0x90
+  - series: http_request_duration_seconds_bucket{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",le="0.3"}
+    values: 0+480x90
+  - series: http_request_duration_seconds_count{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info"}
+    values: 0+600x90
+  alert_rule_test:
+  - eval_time: 75m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        slo: latency
+        service: platform-backend-api
+        namespace: platform-dev
+      exp_annotations:
+        summary: platform-backend-api is burning its latency error budget fast
+        description: 'At this rate the 30-day latency budget (99% objective) is gone in 5 days or less (14.4x: about 2 days). Page the on-call engineer.'
+        runbook_url: https://github.com/NICANORKYAMBA/helm-platform-charts/blob/main/docs/17-observability-and-slos.md#runbook-slo-burn
+- name: a 10-minute outage pages; the page clears once the outage leaves the 30-minute window
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+600x60 36000+0x10 36000+600x60
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="500"}
+    values: 0+0x60 0+600x10 6000+0x60
+  alert_rule_test:
+  - eval_time: 70m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts: &id001
+    - exp_labels:
+        severity: critical
+        slo: availability
+        service: platform-backend-api
+        namespace: platform-dev
+      exp_annotations:
+        summary: platform-backend-api is burning its availability error budget fast
+        description: 'At this rate the 30-day availability budget (99.5% objective) is gone in 5 days or less (14.4x: about 2 days). Page the on-call engineer.'
+        runbook_url: https://github.com/NICANORKYAMBA/helm-platform-charts/blob/main/docs/17-observability-and-slos.md#runbook-slo-burn
+  - eval_time: 90m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts: *id001
+  - eval_time: 105m
+    alertname: SLOErrorBudgetBurnFast
+    exp_alerts: []
+- name: the 1h error ratio is recorded per slo, service and namespace
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+540x90
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="500"}
+    values: 0+60x90
+  - series: http_request_duration_seconds_bucket{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",le="0.3"}
+    values: 0+600x90
+  - series: http_request_duration_seconds_count{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info"}
+    values: 0+600x90
+  promql_expr_test:
+  - expr: slo:sli_error:ratio_rate1h{slo="availability"}
+    eval_time: 80m
+    exp_samples:
+    - labels: slo:sli_error:ratio_rate1h{slo="availability",service="platform-backend-api",namespace="platform-dev"}
+      value: 0.1
+- name: with no 5xx yet, availability reads 0 errors, not "no data"
+  interval: 1m
+  input_series:
+  - series: http_requests_total{namespace="platform-dev",service="platform-backend-api",method="GET",route="/info",code="200"}
+    values: 0+600x90
+  promql_expr_test:
+  - expr: slo:sli_error:ratio_rate1h{slo="availability"}
+    eval_time: 80m
+    exp_samples:
+    - labels: slo:sli_error:ratio_rate1h{slo="availability",service="platform-backend-api",namespace="platform-dev"}
+      value: 0
+  - expr: slo:sli_error:ratio_rate1h{slo="availability"}
+    eval_time: 0m
+    exp_samples: []

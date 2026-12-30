@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
-ARG APP_VERSION=1.0.1
+ARG APP_VERSION=1.1.0
 LABEL org.opencontainers.image.title="backend-api" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.source="https://github.com/NICANORKYAMBA/helm-platform-charts"
@@ -23,16 +23,18 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
 
 WORKDIR /app
 COPY --from=builder /install /usr/local
-COPY app.py .
+COPY app.py gunicorn.conf.py ./
 
 ENV APP_ENV=production \
     APP_VERSION=${APP_VERSION} \
     PORT=5000 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
 
 USER 10001
 EXPOSE 5000
 
 # exec so gunicorn is PID 1 and receives SIGTERM on rolling updates.
-# --no-control-socket: gunicorn 27 opens a control socket under /app, which fails on a read-only root filesystem
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT} --workers 2 --worker-tmp-dir /tmp --no-control-socket app:app"]
+# --no-control-socket: gunicorn 27 opens a control socket under /app, which fails on a read-only root filesystem.
+# gunicorn.conf.py prepares PROMETHEUS_MULTIPROC_DIR (under /tmp, the chart's writable emptyDir).
+CMD ["sh", "-c", "exec gunicorn --config gunicorn.conf.py --bind 0.0.0.0:${PORT} --workers 2 --worker-tmp-dir /tmp --no-control-socket app:app"]

@@ -32,3 +32,18 @@ metadata:
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/audit-version: v1.37
     policy.platform/ci-pod-security: enforced
+---
+# Prometheus, Alertmanager and Grafana (docs/17). The node exporter reads the node's own
+# /proc and /sys and listens on the node's network (hostNetwork, hostPID, hostPath), which
+# "baseline" forbids. So, as in platform-ci, Pod Security enforces nothing here and warns and
+# audits at "restricted". Nothing else should run in this namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.37
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.37

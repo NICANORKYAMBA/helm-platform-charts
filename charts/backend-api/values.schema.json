@@ -108,6 +108,24 @@
         }
       }
     },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+            "maxLength": 253
+          }
+        }
+      },
+      "description": "Names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace."
+    },
     "containerPort": {
       "type": "integer",
       "minimum": 1024,
@@ -355,6 +373,70 @@
             "integer",
             "string"
           ]
+        }
+      }
+    },
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Prometheus scraping (ServiceMonitor) and SLO rules (PrometheusRule), docs/17. Needs the Prometheus Operator CRDs.",
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "interval": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m)$"
+        },
+        "prometheusNamespace": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "description": "Namespace of the platform's Prometheus, admitted by the NetworkPolicy"
+        },
+        "slo": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "availability": {
+              "type": "number",
+              "minimum": 90,
+              "exclusiveMaximum": 100,
+              "description": "Percent of requests over 30 days that must not fail with a 5xx. 100 leaves no budget, so no alert could ever be tuned."
+            },
+            "latency": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "threshold",
+                "target"
+              ],
+              "properties": {
+                "threshold": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Seconds. Must be a bucket boundary of the app's http_request_duration_seconds histogram."
+                },
+                "target": {
+                  "type": "number",
+                  "minimum": 90,
+                  "exclusiveMaximum": 100
+                }
+              }
+            }
+          }
         }
       }
     },

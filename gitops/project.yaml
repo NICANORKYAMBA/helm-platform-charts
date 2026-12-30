@@ -26,3 +26,6 @@ spec:
     # An app may ask for secrets (ExternalSecret), but not choose where they come from (SecretStore,
     # owned by the platform team in gitops/secret-stores.yaml) or write Secrets itself (docs/15)
     - { group: external-secrets.io, kind: ExternalSecret }
+    # An app may be scraped and declare its SLOs (docs/17); the Prometheus itself is the platform's
+    - { group: monitoring.coreos.com, kind: ServiceMonitor }
+    - { group: monitoring.coreos.com, kind: PrometheusRule }

@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -18,7 +18,7 @@ lint: deps       ## lint every chart, and the umbrella with each environment's v
 	helm lint charts/platform -f environments/dev.yaml
 	helm lint charts/platform -f environments/prod.yaml
 
-test:            ## run the 41 chart tests
+test:            ## run the chart tests (lint, renders, guardrails)
 	./tests/run-tests.sh
 
 render: deps     ## print what would be applied for ENV (default dev)
@@ -57,3 +57,10 @@ rbac-test:       ## developer access tests in platform-dev (needs gitops/team-ac
 
 ci-policy-test:  ## admission tests for platform-ci pods (needs Kyverno and policies/ci-pod-security.yaml, see docs/16)
 	./tests/ci-policy-tests.sh
+
+slo-test:        ## unit-test the SLO recording rules and burn-rate alerts with promtool (needs docker, see docs/17)
+	./tests/slo-tests.sh
+
+monitoring:      ## install the verified kube-prometheus-stack and the SLO dashboard into ns monitoring (see docs/17)
+	./cluster/monitoring/install.sh
+	kubectl apply -f cluster/monitoring/dashboards/slo.yaml

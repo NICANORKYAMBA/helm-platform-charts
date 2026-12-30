@@ -4,7 +4,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 
 const PORT = process.env.PORT || 8080;
-const VERSION = process.env.VERSION || '1.0.1';
+const VERSION = process.env.VERSION || '1.1.0';
 const APP_NAME = process.env.APP_NAME || 'ckad-app';
 const ENVIRONMENT = process.env.ENVIRONMENT || 'development';
 const DB_HOST = process.env.DB_HOST || 'localhost';
@@ -16,6 +16,59 @@ let errorCount = 0;
 let isHealthy = true;
 let isReady = true;
 let startTime = Date.now();
+
+// --- Prometheus metrics (docs/17), no dependencies --------------------------------------------
+// The same two signals as backend-api: requests by method, route and status code, and a latency
+// histogram. "route" comes from a fixed list, never the raw URL: raw URLs (/api/users/123,
+// /?x=1) would create a new time series for every request anyone sends.
+const ROUTES = new Set(['/', '/health', '/ready', '/toggle-health', '/toggle-ready', '/metrics',
+  '/stats', '/api/users', '/logs', '/config', '/slow', '/error', '/leak']);
+const BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 1, 2.5, 5];   // 0.3: the latency SLO
+const requestCounts = new Map();   // "method|route|code" -> count
+const latency = new Map();         // "method|route" -> {buckets: [...], sum, count}
+
+function routeOf(url) {
+  const path = url.split('?')[0];
+  if (ROUTES.has(path)) return path;
+  if (path.startsWith('/api/users/')) return '/api/users/:id';
+  return 'unmatched';
+}
+
+function observe(method, route, code, seconds) {
+  const key = `${method}|${route}|${code}`;
+  requestCounts.set(key, (requestCounts.get(key) || 0) + 1);
+  const lk = `${method}|${route}`;
+  if (!latency.has(lk)) latency.set(lk, { buckets: BUCKETS.map(() => 0), sum: 0, count: 0 });
+  const h = latency.get(lk);
+  BUCKETS.forEach((le, i) => { if (seconds <= le) h.buckets[i]++; });
+  h.sum += seconds;
+  h.count++;
+}
+
+function prometheusText() {
+  const lines = [
+    '# HELP http_requests_total HTTP requests handled',
+    '# TYPE http_requests_total counter',
+  ];
+  for (const [key, n] of requestCounts) {
+    const [method, route, code] = key.split('|');
+    lines.push(`http_requests_total{method="${method}",route="${route}",code="${code}"} ${n}`);
+  }
+  lines.push('# HELP http_request_duration_seconds Time to handle an HTTP request',
+             '# TYPE http_request_duration_seconds histogram');
+  for (const [key, h] of latency) {
+    const [method, route] = key.split('|');
+    const l = `method="${method}",route="${route}"`;
+    BUCKETS.forEach((le, i) => lines.push(`http_request_duration_seconds_bucket{${l},le="${le}"} ${h.buckets[i]}`));
+    lines.push(`http_request_duration_seconds_bucket{${l},le="+Inf"} ${h.count}`,
+               `http_request_duration_seconds_sum{${l}} ${h.sum}`,
+               `http_request_duration_seconds_count{${l}} ${h.count}`);
+  }
+  lines.push('# HELP process_resident_memory_bytes Resident memory size in bytes',
+             '# TYPE process_resident_memory_bytes gauge',
+             `process_resident_memory_bytes ${process.memoryUsage().rss}`);
+  return lines.join('\n') + '\n';
+}
 
 // Simulated database
 const database = new Map();
@@ -50,6 +103,9 @@ function log(level, message, meta = {}) {
 const server = http.createServer((req, res) => {
   requestCount++;
   const startTime = Date.now();
+  const started = process.hrtime.bigint();
+  const route = routeOf(req.url);
+  res.on('finish', () => observe(req.method, route, res.statusCode, Number(process.hrtime.bigint() - started) / 1e9));
   log('info', `${req.method} ${req.url}`, { method: req.method, url: req.url });
   
   // Health check endpoint (liveness)
@@ -100,8 +156,15 @@ const server = http.createServer((req, res) => {
     return;
   }
   
-  // Metrics endpoint (Prometheus-style)
+  // Prometheus metrics, in the text format Prometheus scrapes
   if (req.url === '/metrics') {
+    res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+    res.end(prometheusText());
+    return;
+  }
+
+  // Human-readable statistics (JSON). This used to be /metrics, which Prometheus can't read.
+  if (req.url === '/stats') {
     const memUsage = process.memoryUsage();
     const metrics = {
       app: {
@@ -304,7 +367,8 @@ const server = http.createServer((req, res) => {
         <div class="endpoint"><code>GET /</code> - This page</div>
         <div class="endpoint"><code>GET /health</code> - Health check (liveness probe)</div>
         <div class="endpoint"><code>GET /ready</code> - Readiness check (readiness probe)</div>
-        <div class="endpoint"><code>GET /metrics</code> - Application metrics (Prometheus-style)</div>
+        <div class="endpoint"><code>GET /metrics</code> - Prometheus metrics (text format)</div>
+        <div class="endpoint"><code>GET /stats</code> - Application statistics (JSON)</div>
         <div class="endpoint"><code>GET /logs</code> - Application logs (last 50)</div>
         <div class="endpoint"><code>GET /config</code> - Application configuration</div>
         
