@@ -1,0 +1,24 @@
+# AppProject: what Argo CD may deploy for the platform, and where.
+# Only this repository, only the platform-* namespaces, and no cluster-wide objects.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Platform services deployed from helm-platform-charts
+  sourceRepos:
+    - https://github.com/NICANORKYAMBA/helm-platform-charts.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: platform-*
+  clusterResourceWhitelist: []          # no cluster-scoped objects (ClusterRoles, CRDs, ...)
+  namespaceResourceWhitelist:
+    - { group: "", kind: ConfigMap }
+    - { group: "", kind: Service }
+    - { group: "", kind: ServiceAccount }
+    - { group: apps, kind: Deployment }
+    - { group: autoscaling, kind: HorizontalPodAutoscaler }
+    - { group: policy, kind: PodDisruptionBudget }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: networking.k8s.io, kind: Ingress }

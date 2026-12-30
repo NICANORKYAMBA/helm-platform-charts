@@ -1,0 +1,46 @@
+# ApplicationSet: one Argo CD Application per environment, all rendered from the umbrella chart.
+# Adding an environment is one list element plus an environments/<name>.yaml values file.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - list:
+        elements:
+          - env: dev
+            autoSync: true
+          # - env: prod          # needs images in the prod registry; see docs/07-gitops-with-argo-cd.md
+          #   autoSync: false    # production syncs by hand, inside change windows
+  template:
+    metadata:
+      name: "platform-{{ .env }}"
+      labels:
+        environment: "{{ .env }}"
+    spec:
+      project: platform
+      source:
+        repoURL: https://github.com/NICANORKYAMBA/helm-platform-charts.git
+        targetRevision: main
+        path: charts/platform
+        helm:
+          releaseName: platform
+          valueFiles:
+            - "../../environments/{{ .env }}.yaml"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "platform-{{ .env }}"
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=true
+  templatePatch: |
+    {{- if .autoSync }}
+    spec:
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+    {{- end }}

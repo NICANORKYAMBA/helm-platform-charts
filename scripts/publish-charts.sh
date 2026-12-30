@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Package every chart and push it to an OCI registry (GHCR, Harbor, ECR and others all speak OCI).
+#
+#   scripts/publish-charts.sh oci://ghcr.io/<owner>/charts
+#   scripts/publish-charts.sh oci://localhost:5001/charts --plain-http    # local test registry
+#
+# Order matters: the library first, then the services that depend on it, then the umbrella chart.
+set -euo pipefail
+
+registry=${1:?usage: publish-charts.sh oci://<registry>/<path> [--plain-http]}
+shift
+out=dist
+rm -rf "$out" && mkdir -p "$out"
+
+for chart in platform-lib backend-api node-api platform; do
+  helm dependency build "charts/$chart" >/dev/null 2>&1 || true   # the library has no dependencies
+  # Use the exact path helm prints: a glob like platform-*.tgz would also match platform-lib-*.tgz
+  pkg=$(helm package "charts/$chart" --destination "$out" | sed -n 's/^Successfully packaged chart and saved it to: //p')
+  echo "packaged  $pkg"
+  helm push "$pkg" "$registry" "$@"
+done
