@@ -28,8 +28,10 @@ images:          ## build the two app images inside minikube (all nodes)
 	minikube image build --all -t backend-api:1.0.1 apps/backend-api
 	minikube image build --all -t node-api:1.0.1 apps/node-api
 
-install: deps    ## install or upgrade the platform into NS with the CLI
-	helm upgrade --install platform charts/platform -n $(NS) --create-namespace -f environments/$(ENV).yaml --wait
+# REGISTRY= (empty) uses the images built by `make images`; dev.yaml itself points at GHCR for Argo CD
+REGISTRY ?=
+install: deps    ## install or upgrade the platform into NS with the CLI (local images unless REGISTRY is set)
+	helm upgrade --install platform charts/platform -n $(NS) --create-namespace -f environments/$(ENV).yaml --set global.imageRegistry=$(REGISTRY) --wait
 
 verify:          ## rollout status and helm test for the release in NS
 	kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n $(NS)

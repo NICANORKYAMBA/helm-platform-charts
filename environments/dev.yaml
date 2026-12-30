@@ -1,6 +1,9 @@
-# Development: small footprint, local images
+# Development: small footprint, the signed release images from GHCR
 global:
   environment: dev
+  # Images published, signed and attested by the release workflow (docs/13).
+  # Kyverno admits only images signed by that workflow (docs/14).
+  imageRegistry: ghcr.io/nicanorkyamba/helm-platform-charts
 
 backend-api:
   replicaCount: 2

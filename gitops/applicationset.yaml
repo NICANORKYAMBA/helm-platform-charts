@@ -13,7 +13,7 @@ spec:
     - list:
         elements:
           - env: dev
-            chartVersion: 0.1.0
+            chartVersion: 0.1.3
             autoSync: true
           # - env: prod          # needs images in the prod registry; see docs/07-gitops-with-argo-cd.md
           #   chartVersion: 0.1.0
