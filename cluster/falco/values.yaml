@@ -1,0 +1,83 @@
+# Falco 0.45.2 (chart falco 9.2.2) on the lab cluster: runtime detection for platform workloads (docs/18).
+# Installed by install.sh, which verifies the chart's and every image's signature first.
+
+# Images by digest. Each was verified with cosign: signed by its own project's GitHub workflow at the
+# matching tag (falcosecurity/falco @ 0.45.2, falcosecurity/falcosidekick @ 2.35.1).
+image:
+  registry: docker.io
+  repository: falcosecurity/falco
+  tag: "0.45.2@sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e"
+
+# Modern eBPF probe (CO-RE, needs a kernel with BTF: no kernel module, no driver download).
+# leastPrivileged: CAP_BPF, CAP_PERFMON, CAP_SYS_RESOURCE and CAP_SYS_PTRACE instead of privileged: true.
+driver:
+  kind: modern_ebpf
+  modernEbpf:
+    leastPrivileged: true
+
+# The four capabilities above are not enough on THIS host. Debian and Kali kernels set
+# kernel.perf_event_paranoid=3, a Debian patch that refuses perf_event_open() without CAP_SYS_ADMIN,
+# so the probe failed with "perf_event_open() failed: Permission denied" and Falco crash-looped.
+# Lowering the sysctl would weaken the whole host, so Falco gets SYS_ADMIN as well. That's still not
+# privileged: true (no host devices, no full capability set), but SYS_ADMIN is close to root: this is
+# the most sensitive pod in the cluster (docs/18, finding 1). On a kernel with paranoid <= 2, drop it.
+# (This replaces the chart's own securityContext, so the four capabilities are listed again.)
+containerSecurityContext:
+  capabilities:
+    add: [BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE, SYS_ADMIN]
+
+# falcoctl off, both parts. Its init container downloads rules at start-up and its sidecar keeps
+# fetching newer ones from the internet and loads them unreviewed. Here the rules are the stable set
+# inside the signed image plus our own from git (customRules, below). A rule change is a reviewed
+# commit or an image bump, never a silent download.
+falcoctl:
+  artifact:
+    install: {enabled: false}
+    follow: {enabled: false}
+
+tty: true                       # unbuffered output: events reach the log and Falcosidekick at once
+
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {memory: 512Mi}
+
+falco:
+  json_output: true             # one JSON object per event: what Falcosidekick and log pipelines parse
+  json_include_output_property: true
+  priority: notice              # drop debug and informational events at the source
+  # Every rule that matches an event fires, not only the first. With the default ("first"), running
+  # /tmp/curl raised "executable from writable mount" and hid "tool download or install" (finding 3).
+  rule_matching: all
+  # Falcosidekick receives every event over HTTP and forwards it (here: to Alertmanager)
+  http_output:
+    enabled: true
+    url: http://falco-falcosidekick:2801/
+
+# Platform rules, mounted into /etc/falco/rules.d. install.sh passes cluster/falco/rules/platform-rules.yaml.
+customRules: {}
+
+falcosidekick:
+  enabled: true
+  replicaCount: 1
+  image:
+    registry: docker.io
+    repository: falcosecurity/falcosidekick
+    tag: "2.35.1@sha256:a9bb60d2c7742febd912315ca1155839abc0199bf322c58d3adbb8b0849fadb9"
+  # (its Helm test pod, test-connection, uses an unpinned curl image; it only runs on `helm test`)
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  podSecurityContext: {runAsUser: 1234, runAsNonRoot: true, fsGroup: 1234, seccompProfile: {type: RuntimeDefault}}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: {drop: [ALL]}
+  webui: {enabled: false}
+  config:
+    alertmanager:
+      hostport: http://monitoring-kube-prometheus-alertmanager.monitoring:9093
+      # The chart's default is /api/v1/alerts, which Alertmanager removed in 0.27; v0.35.1 runs here.
+      endpoint: /api/v2/alerts
+      minimumpriority: warning          # notice-level events stay in the logs, they don't open tickets
+      expireafter: "900"                # an event is a moment, not a state: the alert resolves after 15 minutes
+      extralabels: "team:platform-security"

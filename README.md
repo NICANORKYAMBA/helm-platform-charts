@@ -26,8 +26,10 @@ scripts/publish-charts.sh       package all charts in dependency order and push 
 apps/                           the two sample services and their Dockerfiles
 tests/run-tests.sh              lint, render and guardrail tests
 tests/slo-tests.sh              promtool unit tests for the SLO recording rules and burn-rate alerts
+tests/falco-*.sh                Falco rules: static check (CI) and live detection tests
+incident-response/              quarantine a pod, collect evidence, rotate its secrets (docs/18)
 tekton/                         in-cluster pipeline: build, scan, push to Harbor, signed by Chains (docs/16)
-cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor, the monitoring stack, and Kyverno values
+cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor, the monitoring stack, Falco, and Kyverno values
                                 on the lab cluster
 policies/                       Kyverno policies (signed images; CI pod security)
 docs/                           the learning guide, and the solution to its exercise
@@ -108,7 +110,7 @@ Signatures only protect you if something checks them. In `platform-dev`, two adm
 | Pod Security Admission, `restricted` ([`gitops/namespaces.yaml`](gitops/namespaces.yaml)) | root, privileged, privilege escalation, extra capabilities, no seccomp |
 
 ```bash
-bash tests/policy-tests.sh       # 7 admission tests as server-side dry runs: Passed: 7  Failed: 0
+bash tests/policy-tests.sh       # admission tests as server-side dry runs (15 with Harbor and a running pod)
 ```
 
 ## Secrets
@@ -153,6 +155,18 @@ monitoring:
     latency: {threshold: 0.3, target: 99}
 ```
 
+## Runtime security and incident response
+
+Admission decides what may start; Falco watches what runs. Five platform rules (shell, binary from `/tmp`, network tool, token access, internet connection) cover what the services never do, and Falcosidekick sends them to Alertmanager on the SLO routes: CRITICAL pages, WARNING opens a ticket. When one fires, [`incident-response/`](incident-response/) takes the pod out of service without destroying it, collects evidence through a trusted ephemeral container, and rotates every secret the pod could read. See [chapter 18](docs/18-runtime-security-and-incident-response.md), which includes the runbook.
+
+```bash
+make falco          # verified chart and images, rules validated, then installed
+make falco-test     # each rule fires; normal work, including the image's own start, stays quiet
+./incident-response/quarantine.sh platform-dev <pod> <incident-id>
+./incident-response/collect-evidence.sh platform-dev <pod> <incident-id>
+./incident-response/rotate-secrets.sh platform-dev platform-backend-api platform-backend-api API_KEY DB_PASSWORD
+```
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -162,6 +176,7 @@ monitoring:
 ```bash
 ./tests/run-tests.sh                                   # 57 checks: lint, renders, guardrails
 ./tests/slo-tests.sh                                   # SLO alert rules, unit-tested with promtool
+./tests/falco-rules-check.sh                           # Falco rules load in the pinned Falco, no warnings
 
 # local cluster (minikube shown)
 minikube image build --all -t backend-api:1.1.0 apps/backend-api     # the tag in charts/<app>/values.yaml
@@ -228,6 +243,10 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - the drill found that with zero errors the availability SLI read "no data" instead of 0; fixed, with a regression test that fails without the fix
 - `tests/slo-tests.sh`: 20 rules, 8 promtool test cases, SUCCESS
 - release `v0.3.0` checked with no registry login: images signed by `charts.yml@refs/tags/v0.3.0`, SBOMs (backend-api 98 components, node-api 21), SLSA provenance, charts signed. Dev promoted by GitOps to chart 0.3.0 with monitoring on: running digests match the signed ones, 5 of 5 targets up, SLO rules healthy
+- Falco 0.45.2 (modern eBPF) and Falcosidekick 2.35.1, installed only after the chart's cosign signature and checksum and both images' signatures at their release tags check out; no rules downloaded at runtime
+- `tests/falco-tests.sh` 8/8 in scope, and the detections fail out of scope (the tests can fail)
+- incident drill in `platform-dev`: all five attacker steps detected within a second, the three CRITICAL ones paged; the pod was quarantined (replacement Running in 23 s, egress and ingress blocked, Argo CD Healthy), evidence collected with checksums, `API_KEY` and `DB_PASSWORD` rotated and verified in every new pod
+- the drill found and fixed: the signed-image policy blocking the quarantine (it re-verified on label changes and timed out), `kubectl debug` admitting an unsigned image, and a false positive on every backend-api start
 
 CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
 

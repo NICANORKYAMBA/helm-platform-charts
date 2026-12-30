@@ -54,6 +54,8 @@ jobs:
                 -schema-location 'schema/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
       - name: Unit-test the SLO alert rules with promtool
         run: ./tests/slo-tests.sh
+      - name: Validate the Falco rules with the pinned Falco image (no warnings allowed)
+        run: ./tests/falco-rules-check.sh
       - name: Scan rendered manifests for misconfigurations (fail on HIGH and CRITICAL)
         run: |
           mkdir -p rendered
