@@ -1,0 +1,40 @@
+# Velero schedules (docs/19, section 3). Applied by cluster/dr/install.sh after the chart.
+#
+# Two tiers, because the cost and the value differ:
+#   cluster-resources  every object in every namespace (Secrets included), no volume data. Small and
+#                      fast. Git holds what Argo CD deploys, but not what controllers and people create
+#                      at runtime (ESO-synced Secrets, Harbor robot accounts, Kyverno reports...).
+#   drtest-data        the drill namespace with its volume data (Kopia file-system backup).
+#
+# Volume data is opt-in per namespace on purpose: Harbor's and Vault's PVs are local-path (hostPath),
+# which file-system backup cannot read. Vault is covered by its raft snapshot CronJob instead, and
+# Harbor's database needs a pg_dump hook or a CSI volume (docs/19, findings).
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: cluster-resources
+  namespace: velero
+spec:
+  schedule: "7 */6 * * *"
+  useOwnerReferencesInBackup: false   # keep the backups if the Schedule is deleted
+  template:
+    includedNamespaces: ["*"]
+    excludedNamespaces: [drtest]       # in drtest-data, with its volumes
+    snapshotVolumes: false
+    defaultVolumesToFsBackup: false
+    storageLocation: default
+    ttl: 168h0m0s                       # 7 days
+---
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: drtest-data
+  namespace: velero
+spec:
+  schedule: "37 * * * *"
+  useOwnerReferencesInBackup: false
+  template:
+    includedNamespaces: [drtest]
+    defaultVolumesToFsBackup: true
+    storageLocation: default
+    ttl: 72h0m0s                        # 3 days

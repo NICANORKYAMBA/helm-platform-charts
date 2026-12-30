@@ -1,0 +1,101 @@
+# Vault raft snapshots, every 6 hours, to the off-cluster store (docs/19, section 4).
+# Applied by cluster/dr/install.sh, which also creates the Vault policy and role this logs in with.
+#
+# A raft snapshot is encrypted by Vault's barrier key, so it is unreadable without the unseal (or
+# recovery) keys. That is also the catch: restoring needs those keys, so they are backed up
+# separately and offline, never next to the snapshots. Snapshot + keys together = every secret.
+#
+#   snapshot (vault)    log in with this pod's ServiceAccount token (Kubernetes auth, role
+#                       vault-backup: read sys/storage/raft/snapshot, nothing else, 5-minute token),
+#                       then vault operator raft snapshot save
+#   upload   (aws-cli)  SHA-256, then upload with a key that can only write to bucket vault-backups
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-backup
+  namespace: vault
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vault-backup
+  namespace: vault
+  labels: {app.kubernetes.io/name: vault-backup, app.kubernetes.io/part-of: platform-dr}
+spec:
+  schedule: "47 */6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: vault-backup}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: vault-backup
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100           # the vault image's user
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: snapshot
+              image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+              command:
+                - sh
+                - -ec
+                - |
+                  VAULT_TOKEN=$(vault write -field=token auth/kubernetes/login role=vault-backup jwt=@/var/run/secrets/vault/token)
+                  export VAULT_TOKEN
+                  vault operator raft snapshot save /work/vault.snap
+                  vault token revoke -self >/dev/null
+                  echo "snapshot: $(wc -c < /work/vault.snap) bytes"
+              env:
+                - {name: VAULT_ADDR, value: "http://vault.vault.svc:8200"}
+                - {name: HOME, value: /work}
+              securityContext: &hardened
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+              volumeMounts:
+                - {name: work, mountPath: /work}
+                - {name: vault-token, mountPath: /var/run/secrets/vault, readOnly: true}
+          containers:
+            - name: upload
+              image: amazon/aws-cli:2.44.10@sha256:6666d51cf623c206e4539b35bcedffa80114c2440a0322bf268921e7565b8ec9
+              command:
+                - sh
+                - -ec
+                - |
+                  ts=$(date -u +%Y%m%dT%H%M%SZ)
+                  (cd /work && sha256sum vault.snap > vault.snap.sha256)
+                  dest="s3://vault-backups/$CLUSTER/$ts"
+                  aws s3 cp --only-show-errors /work/vault.snap "$dest/vault.snap"
+                  aws s3 cp --only-show-errors /work/vault.snap.sha256 "$dest/vault.snap.sha256"
+                  echo "uploaded $dest/vault.snap ($(cut -c1-16 /work/vault.snap.sha256))"
+              env:
+                - {name: CLUSTER, value: minikube}
+                - {name: AWS_ENDPOINT_URL, value: "http://192.168.49.1:8333"}
+                - {name: AWS_DEFAULT_REGION, value: us-east-1}
+                - {name: HOME, value: /work}
+              envFrom:
+                - secretRef: {name: vault-backup-s3}
+              securityContext: *hardened
+              resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 512Mi}}
+              volumeMounts:
+                - {name: work, mountPath: /work}
+          volumes:
+            - name: work
+              emptyDir: {sizeLimit: 256Mi}
+            - name: vault-token            # short-lived token for audience "vault" only
+              projected:
+                sources:
+                  - serviceAccountToken: {path: token, audience: vault, expirationSeconds: 600}

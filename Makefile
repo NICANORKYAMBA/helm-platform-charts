@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test velero-drill node-failure-drill
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -76,3 +76,21 @@ falco-rules:     ## validate the platform Falco rules with the pinned Falco imag
 
 falco-test:      ## runtime detection tests: each platform rule fires, normal work stays quiet (needs Falco, see docs/18)
 	./tests/falco-tests.sh
+
+dr-store:        ## start the off-cluster S3 store (SeaweedFS on the host) with one scoped key per backup (see docs/19)
+	./cluster/dr/s3-store.sh
+
+dr:              ## install etcd and Vault backup CronJobs and Velero with its schedules (needs dr-store, see docs/19)
+	./cluster/dr/install.sh
+
+etcd-restore-test: ## restore the newest etcd backup into a throwaway etcd and check the cluster's keys (needs docker, see docs/19)
+	./tests/etcd-restore-test.sh
+
+vault-restore-test: ## restore the newest Vault snapshot into a throwaway Vault and compare a secret (needs docker, see docs/19)
+	./tests/vault-restore-test.sh
+
+velero-drill:    ## back up ns drtest, delete it, restore it and verify the data's hash chain (needs dr, see docs/19)
+	./tests/velero-drill.sh
+
+node-failure-drill: ## power off minikube-m02, record what Kubernetes does, then recover it (disruptive, see docs/19)
+	./tests/node-failure-drill.sh

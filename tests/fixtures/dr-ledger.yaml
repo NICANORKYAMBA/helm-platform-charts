@@ -1,0 +1,85 @@
+# DR drill subject (docs/19): a StatefulSet that appends one record per second to its volume.
+# Each record carries the SHA-256 of the previous one (a hash chain), so after a restore the data
+# can be proved complete and unmodified, not just present.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: drtest
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ledger-config, namespace: drtest}
+data: {INTERVAL: "1"}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: ledger-key, namespace: drtest}
+stringData: {KEY: drill-only-not-a-real-secret}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ledger, namespace: drtest}
+spec:
+  clusterIP: None
+  selector: {app: ledger}
+  ports: [{name: none, port: 1}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: ledger, namespace: drtest}
+spec:
+  serviceName: ledger
+  replicas: 1
+  selector: {matchLabels: {app: ledger}}
+  template:
+    metadata:
+      labels: {app: ledger}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: ledger
+          image: ghcr.io/nicanorkyamba/helm-platform-charts/backend-api:1.1.0@sha256:8be966bec546f9feb7c29eb87a0e58824a912f84c5abdb964577605f7f2fd03c
+          command:
+            - python3
+            - -u
+            - -c
+            - |
+              import hashlib, os, time
+              path = "/data/ledger.txt"
+              prev, n = "0" * 64, 0
+              if os.path.exists(path):              # carry on after a restart or a restore
+                  lines = open(path).read().splitlines()
+                  if lines:
+                      n, prev = int(lines[-1].split()[0]), lines[-1].split()[2]
+                  print(f"resuming at record {n}", flush=True)
+              while True:
+                  n += 1
+                  ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                  h = hashlib.sha256(f"{n} {ts} {prev}".encode()).hexdigest()
+                  with open(path, "a") as f:
+                      f.write(f"{n} {ts} {h} {prev}\n")
+                      f.flush(); os.fsync(f.fileno())
+                  prev = h
+                  time.sleep(int(os.environ.get("INTERVAL", "1")))
+          envFrom: [{configMapRef: {name: ledger-config}}]
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        # Not the default local-path class: its PVs are hostPath volumes, which Velero's file-system
+        # backup skips with only a warning (the Backup still reports Completed). CSI volumes are backed up.
+        storageClassName: csi-hostpath-sc
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}
