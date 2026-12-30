@@ -164,8 +164,8 @@ monitoring:
 ./tests/slo-tests.sh                                   # SLO alert rules, unit-tested with promtool
 
 # local cluster (minikube shown)
-minikube image build --all -t backend-api:1.0.1 apps/backend-api
-minikube image build --all -t node-api:1.0.1 apps/node-api
+minikube image build --all -t backend-api:1.1.0 apps/backend-api     # the tag in charts/<app>/values.yaml
+minikube image build --all -t node-api:1.1.0 apps/node-api
 make deps                                              # services first, then the umbrella (not recursive)
 helm upgrade --install platform charts/platform -n platform-sandbox --create-namespace \
   -f environments/dev.yaml --set global.imageRegistry= --wait     # empty registry = the local images

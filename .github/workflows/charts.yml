@@ -92,9 +92,13 @@ jobs:
           cluster_name: charts
       - name: Build and load images
         run: |
-          docker build -t backend-api:1.0.1 apps/backend-api
-          docker build -t node-api:1.0.1 apps/node-api
-          kind load docker-image backend-api:1.0.1 node-api:1.0.1 --name charts
+          # Tag each image with the chart's default tag, so the install below finds it.
+          # A hard-coded tag here broke the job when the charts moved to 1.1.0.
+          for app in backend-api node-api; do
+            tag=$(sed -n 's/^  tag: "\([^"]*\)".*/\1/p' "charts/$app/values.yaml")
+            docker build -t "$app:$tag" --build-arg APP_VERSION="$tag" "apps/$app"
+            kind load docker-image "$app:$tag" --name charts
+          done
       - name: Install External Secrets with a fake store
         run: |
           # dev.yaml turns on externalSecret for backend-api. CI has no Vault, so a SecretStore

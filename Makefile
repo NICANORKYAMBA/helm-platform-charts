@@ -24,9 +24,12 @@ test:            ## run the chart tests (lint, renders, guardrails)
 render: deps     ## print what would be applied for ENV (default dev)
 	helm template platform charts/platform -f environments/$(ENV).yaml
 
-images:          ## build the two app images inside minikube (all nodes)
-	minikube image build --all -t backend-api:1.0.1 apps/backend-api
-	minikube image build --all -t node-api:1.0.1 apps/node-api
+images:          ## build the two app images inside minikube (all nodes), tagged as each chart expects
+	@for app in backend-api node-api; do \
+	  tag=$$(sed -n 's/^  tag: "\([^"]*\)".*/\1/p' charts/$$app/values.yaml); \
+	  echo "building $$app:$$tag"; \
+	  minikube image build --all -t $$app:$$tag --build-arg APP_VERSION=$$tag apps/$$app || exit 1; \
+	done
 
 # REGISTRY= (empty) uses the images built by `make images`; dev.yaml itself points at GHCR for Argo CD
 REGISTRY ?=
