@@ -1,0 +1,14 @@
+# Registers the chart registry with Argo CD as a Helm OCI repository (public, so no credentials).
+# For a private registry such as Harbor, add username and password from a secret store.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: repo-platform-charts
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  name: platform-charts
+  type: helm
+  url: ghcr.io/nicanorkyamba/charts
+  enableOCI: "true"

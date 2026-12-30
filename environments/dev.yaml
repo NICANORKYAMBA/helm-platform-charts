@@ -9,7 +9,7 @@ backend-api:
     APP_VERSION: "1.0.0"
 
 node-api:
-  replicaCount: 2
+  replicaCount: 3
   config:
     ENVIRONMENT: development
     VERSION: "1.0.0"

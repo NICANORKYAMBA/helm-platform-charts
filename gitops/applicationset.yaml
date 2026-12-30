@@ -1,5 +1,6 @@
-# ApplicationSet: one Argo CD Application per environment, all rendered from the umbrella chart.
-# Adding an environment is one list element plus an environments/<name>.yaml values file.
+# ApplicationSet: one Argo CD Application per environment, each deploying a pinned version of the
+# umbrella chart. Adding an environment is one list element plus an environments/<name>.yaml file.
+# Promoting a release is changing chartVersion for that environment.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -12,8 +13,10 @@ spec:
     - list:
         elements:
           - env: dev
+            chartVersion: 0.1.0
             autoSync: true
           # - env: prod          # needs images in the prod registry; see docs/07-gitops-with-argo-cd.md
+          #   chartVersion: 0.1.0
           #   autoSync: false    # production syncs by hand, inside change windows
   template:
     metadata:
@@ -22,14 +25,19 @@ spec:
         environment: "{{ .env }}"
     spec:
       project: platform
-      source:
-        repoURL: https://github.com/NICANORKYAMBA/helm-platform-charts.git
-        targetRevision: main
-        path: charts/platform
-        helm:
-          releaseName: platform
-          valueFiles:
-            - "../../environments/{{ .env }}.yaml"
+      # Two sources: the chart is a pinned, published version from the OCI registry;
+      # the environment values come from this git repository.
+      sources:
+        - repoURL: ghcr.io/nicanorkyamba/charts
+          chart: platform
+          targetRevision: "{{ .chartVersion }}"
+          helm:
+            releaseName: platform
+            valueFiles:
+              - "$values/environments/{{ .env }}.yaml"
+        - repoURL: https://github.com/NICANORKYAMBA/helm-platform-charts.git
+          targetRevision: main
+          ref: values
       destination:
         server: https://kubernetes.default.svc
         namespace: "platform-{{ .env }}"

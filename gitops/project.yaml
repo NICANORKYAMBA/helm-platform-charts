@@ -1,5 +1,5 @@
 # AppProject: what Argo CD may deploy for the platform, and where.
-# Only this repository, only the platform-* namespaces, and no cluster-wide objects.
+# Only this repository and its published charts, only the platform-* namespaces, no cluster-wide objects.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -8,7 +8,8 @@ metadata:
 spec:
   description: Platform services deployed from helm-platform-charts
   sourceRepos:
-    - https://github.com/NICANORKYAMBA/helm-platform-charts.git
+    - https://github.com/NICANORKYAMBA/helm-platform-charts.git   # values
+    - ghcr.io/nicanorkyamba/charts                               # published charts
   destinations:
     - server: https://kubernetes.default.svc
       namespace: platform-*
