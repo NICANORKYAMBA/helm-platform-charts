@@ -58,16 +58,17 @@ spec:
             - name: http
               containerPort: {{ .Values.containerPort }}
               protocol: TCP
-          {{- if or .Values.config .Values.existingSecret }}
+          {{- $secret := include "platform-lib.secretName" . }}
+          {{- if or .Values.config $secret }}
           envFrom:
             {{- if .Values.config }}
             - configMapRef:
                 name: {{ include "platform-lib.fullname" . }}
             {{- end }}
-            {{- if .Values.existingSecret }}
+            {{- if $secret }}
             # Secrets are never stored in chart values; they come from a Secret created by the secrets platform
             - secretRef:
-                name: {{ .Values.existingSecret }}
+                name: {{ $secret }}
             {{- end }}
           {{- end }}
           {{- with .Values.env }}

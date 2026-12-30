@@ -31,6 +31,14 @@ config:
 # Secrets come from a Secret managed outside the chart (Secrets Store CSI Driver, Vault, External Secrets)
 existingSecret: ""
 
+# Or let External Secrets Operator create the Secret from the platform's secret store (docs/15).
+# Every key at `key` becomes an environment variable. Use one or the other, not both.
+externalSecret:
+  enabled: false
+  secretStore: vault       # a SecretStore in the release namespace, provided by the platform team
+  key: ""                  # path in the store, e.g. platform/dev/backend-api
+  refreshInterval: 1h      # how often ESO re-reads the store; pods only see changes after a restart
+
 env: []
 
 probes:

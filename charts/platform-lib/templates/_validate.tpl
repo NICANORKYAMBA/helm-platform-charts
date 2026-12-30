@@ -21,6 +21,12 @@ The values schema catches most mistakes; these checks cover rules that need logi
 {{- if .Values.securityContext.privileged -}}
 {{- fail (printf "%s: privileged containers are not allowed" $name) -}}
 {{- end -}}
+{{- if and .Values.externalSecret.enabled .Values.existingSecret -}}
+{{- fail (printf "%s: set either externalSecret or existingSecret, not both" $name) -}}
+{{- end -}}
+{{- if and .Values.externalSecret.enabled (not .Values.externalSecret.key) -}}
+{{- fail (printf "%s: externalSecret.key is required when externalSecret is enabled (the path in the secret store)" $name) -}}
+{{- end -}}
 {{- if and .Values.ingress.enabled (not .Values.ingress.tls.secretName) -}}
 {{- fail (printf "%s: ingress.tls.secretName is required when ingress is enabled (no plain-HTTP ingress)" $name) -}}
 {{- end -}}
