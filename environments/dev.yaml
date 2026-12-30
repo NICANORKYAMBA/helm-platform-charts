@@ -7,6 +7,10 @@ global:
 
 backend-api:
   replicaCount: 2
+  # API_KEY and DB_PASSWORD from Vault, through the platform's SecretStore (docs/15)
+  externalSecret:
+    enabled: true
+    key: platform/dev/backend-api
   config:
     APP_ENV: development
     APP_VERSION: "1.0.1"

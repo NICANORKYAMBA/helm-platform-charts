@@ -54,7 +54,7 @@ One quirk: Helm adds a `platform-lib` key to the values of any chart that depend
 
 ## The tests prove each rule
 
-`tests/run-tests.sh` has 34 checks. The guardrail section runs each bad value and checks that it is refused **with the expected message**, not just refused. A check that only looked for "failed" would pass even if the chart broke for an unrelated reason.
+`tests/run-tests.sh` has 41 checks. The guardrail section runs each bad value and checks that it is refused **with the expected message**, not just refused. A check that only looked for "failed" would pass even if the chart broke for an unrelated reason.
 
 ```bash
 expect_reject "floating tag 'latest'" "/image/tag': 'not' failed" backend-api --set image.tag=latest

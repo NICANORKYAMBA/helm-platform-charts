@@ -104,6 +104,23 @@ Signatures only protect you if something checks them. In `platform-dev`, two adm
 bash tests/policy-tests.sh       # 7 admission tests as server-side dry runs: Passed: 7  Failed: 0
 ```
 
+## Secrets
+
+No secret is ever in values or git. A service names a **path in Vault**, and External Secrets Operator turns it into a Kubernetes Secret that the pods load. See [chapter 15](docs/15-secrets-with-vault.md).
+
+| Layer | Owner | Limits |
+|---|---|---|
+| Vault policy and Kubernetes auth role ([`cluster/vault/configure.sh`](cluster/vault/configure.sh)) | platform / security | dev's reader may only `read` `secret/data/platform/dev/*`; only ServiceAccount `eso-vault` in `platform-dev`, audience `vault`, 15-minute tokens |
+| `SecretStore` + ServiceAccount ([`gitops/secret-stores.yaml`](gitops/secret-stores.yaml)) | platform | apps can't create stores or Secrets: the AppProject allows only `ExternalSecret` |
+| `ExternalSecret` (`externalSecret.key` in values) | the service | validated by the schema; can't be combined with `existingSecret` |
+
+```yaml
+backend-api:
+  externalSecret:
+    enabled: true
+    key: platform/dev/backend-api     # API_KEY and DB_PASSWORD become environment variables
+```
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -111,7 +128,7 @@ bash tests/policy-tests.sh       # 7 admission tests as server-side dry runs: Pa
 ## Run it
 
 ```bash
-./tests/run-tests.sh                                   # 34 checks: lint, renders, guardrails
+./tests/run-tests.sh                                   # 41 checks: lint, renders, guardrails
 
 # local cluster (minikube shown)
 minikube image build --all -t backend-api:1.0.1 apps/backend-api
@@ -153,6 +170,7 @@ Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
 - local signing test: a backdoored image pushed under the same tag has no valid signature; a different key is rejected; the SBOM attestation verifies
 - dev promoted by GitOps to chart `0.1.3` and the signed GHCR images; Argo CD Synced and Healthy, and every pod's `imageID` matches the signed digest
 - Kyverno v1.20.0 enforcing in `platform-dev`, Pod Security `restricted`: `tests/policy-tests.sh` 7/7 there, 0/7 in the unguarded sandbox (the tests can fail)
+- Vault 2.2.2 and External Secrets 3.0.0 on minikube: backend-api in dev gets `API_KEY` and `DB_PASSWORD` from Vault; another namespace copying the store gets `403 namespace not authorized`, a prod path gets `403 permission denied`; the audit log holds 0 plaintext secret values; a rotation reaches the Secret at once and the pods after a restart
 - release `v0.1.3`, checked from a laptop with no registry login:
   - both images signed by `charts.yml@refs/tags/v0.1.3` (keyless, public Rekor log)
   - CycloneDX SBOM attestations verify: backend-api 97 components, node-api 21

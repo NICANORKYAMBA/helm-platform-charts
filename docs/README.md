@@ -18,6 +18,7 @@ This guide teaches everything in the repository, from Helm basics to deploying p
 | 12 | [Interview preparation](12-interview-prep.md) | answer the questions a platform or DevSecOps interviewer will ask |
 | 13 | [Supply chain security](13-supply-chain-security.md) | scan, SBOM, sign, attest and verify images and charts, and secure the pipeline itself |
 | 14 | [Policy as code](14-policy-as-code.md) | make the cluster admit only images signed by the release workflow (Kyverno), and only restricted pods (Pod Security) |
+| 15 | [Secrets from Vault](15-secrets-with-vault.md) | Vault stores the secrets, External Secrets copies them into Kubernetes, and each layer reaches only what it must; rotation and audit |
 
 ## Before you start
 

@@ -43,7 +43,7 @@ One values contract (`schema/service-values.schema.json`) copied into every serv
 Two layers. The JSON Schema rejects wrong types, unknown keys (catches typos), `latest` tags, root users, privilege escalation, missing limits and secret-looking config keys, before rendering. Template checks with `fail` cover cross-field rules: ingress requires TLS, autoscaling min cannot exceed max.
 
 **Where do secrets go?**
-Never in values: values are stored in the release Secret, shown by `helm get values` and committed to git. The chart takes `existingSecret`, the name of a Secret created by the Secrets Store CSI Driver, Vault or External Secrets.
+Never in values: values are stored in the release Secret, shown by `helm get values` and committed to git. The chart takes either `existingSecret`, the name of a Secret created outside the chart, or `externalSecret`, a path in Vault that External Secrets Operator turns into a Secret (chapter 15).
 
 **How do you handle HPA and `replicas` together?**
 Leave `replicas` out of the Deployment when autoscaling is on; otherwise every sync resets the autoscaler's decision.
@@ -83,9 +83,9 @@ An AppProject: allowed source repositories, allowed destination namespaces, no c
 
 - **Tekton**: not used. CI here is GitHub Actions; the same steps (test, build, scan, publish) map to Tekton Tasks in a Pipeline.
 - **Harbor**: not run. GHCR plays its part; the Helm side is identical (`helm push ... oci://harbor...`). Know robot accounts, Trivy scanning, tag immutability and replication (chapter 8).
-- **HashiCorp Vault**: not used here; secrets in production work came from AWS Secrets Manager through the Secrets Store CSI Driver. The chart's `existingSecret` works the same with Vault Secrets Operator or Agent Injector.
+- **HashiCorp Vault**: run here on the lab cluster with External Secrets Operator (chapter 15), not in production. Secrets in production work came from AWS Secrets Manager through the Secrets Store CSI Driver. Be clear about which is which.
 
-Supply chain questions (scanning, SBOMs, signing, provenance, tags vs digests) are in [chapter 13](13-supply-chain-security.md#interview-questions). Admission policy questions (Kyverno, Pod Security, fail closed, rollout) are in [chapter 14](14-policy-as-code.md#interview-questions).
+Supply chain questions (scanning, SBOMs, signing, provenance, tags vs digests) are in [chapter 13](13-supply-chain-security.md#interview-questions). Admission policy questions (Kyverno, Pod Security, fail closed, rollout) are in [chapter 14](14-policy-as-code.md#interview-questions). Secrets questions (Vault, ESO, rotation, audit) are in [chapter 15](15-secrets-with-vault.md#interview-questions).
 
 ## Practise out loud
 
