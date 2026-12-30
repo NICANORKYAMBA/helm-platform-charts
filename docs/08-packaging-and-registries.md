@@ -60,16 +60,38 @@ make publish-local                # starts registry:2 on port 5001, pushes all f
 
 ## Publishing from CI
 
-The `publish-images` and `publish-charts` jobs in `.github/workflows/charts.yml` run only on tags that start with `v`, and only after the test, image scan and deploy jobs pass:
+Nothing reaches `main` directly, and nothing is published by hand. A release goes through these steps:
 
 ```bash
-git tag -a v0.2.0 -m "v0.2.0: ..."     # after bumping chart versions to 0.2.0
-git push origin v0.2.0
+git switch -c release/0.2.0                 # 1. a branch for the change
+# bump every chart that changed, and every chart that contains it (here: the services and platform)
+helm dependency update charts/platform      #    keeps Chart.lock in step with the new versions
+bash tests/run-tests.sh                     #    34 checks, locally first
+git commit -am "Charts 0.2.0: ..." && git push -u origin release/0.2.0
+gh pr create --base main                    # 2. a pull request: CI runs test, image scan and kind deploy
+gh pr merge --merge --delete-branch         # 3. merge only when CI is green; the branch is deleted
+git switch main && git pull
+git tag -a v0.2.0 -m "v0.2.0: ..."          # 4. tag the merge commit on main
+git push origin v0.2.0                      #    this starts the publish jobs
 ```
 
-It logs in to `ghcr.io` with the workflow's own short-lived `GITHUB_TOKEN` (permission `packages: write`), so no registry password is stored anywhere. `v0.1.0` was published this way; the packages are public at `ghcr.io/nicanorkyamba/charts`.
+On a `v*` tag, after the test, scan and deploy jobs pass:
 
-## How this maps to Harbor
+| Job | What it does |
+|---|---|
+| `publish-images` | builds each app, scans it again with today's vulnerability data, pushes it, signs the digest keylessly, and attaches a CycloneDX SBOM and SLSA provenance. The push retries up to 3 times |
+| `publish-charts` | packages and pushes every chart version that isn't in the registry yet, then signs and verifies each one |
+| `verify` | checks everything again the way a consumer would: signatures, SBOM, provenance, charts |
+
+It logs in to `ghcr.io` with the workflow's own short-lived `GITHUB_TOKEN` (`packages: write`), so no registry password is stored anywhere. Chapter 13 explains the signing and verification.
+
+Rules that come from real failures (chapter 13, section 6):
+
+- **A tag is never moved or reused.** If a release run fails, fix the cause in a new PR and release the next version. `v0.1.1` and `v0.1.2` are failed attempts, and they stay where they are; `v0.1.3` is the first fully signed release.
+- **A failed job can be re-run on the same tag.** Every step is safe to repeat: a version that's already published and signed by this workflow is verified and skipped.
+- **The pipeline fails closed.** An existing image without this workflow's signature stops the release, so a person decides what it is.
+
+## How this maps to Harbor## How this maps to Harbor
 
 Harbor is an open-source registry many companies run themselves. Everything above works the same against it (`helm push ... oci://harbor.example.com/platform`). What Harbor adds, and how a platform team typically uses it:
 
@@ -90,3 +112,4 @@ This repository does not run Harbor; GHCR plays its part. The commands and the c
 1. Why must a published chart version never be overwritten?
 2. The library chart gets a security fix. Which charts need new versions?
 3. What does CI use to authenticate to GHCR, and why is that better than a stored password?
+4. A release run fails after pushing one image. Why do you release the next version instead of moving the tag?
