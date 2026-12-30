@@ -2,7 +2,7 @@ apiVersion: v2
 name: node-api
 description: Node.js REST API, rendered entirely from the platform-lib library chart.
 type: application
-version: 0.1.2
+version: 0.1.3
 appVersion: "1.0.1"
 dependencies:
   - name: platform-lib
