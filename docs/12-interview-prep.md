@@ -4,7 +4,7 @@ Questions a platform or DevSecOps interviewer is likely to ask about Helm and Gi
 
 ## Describing the project honestly
 
-> At work I deploy services with Kustomize and Argo CD, and I install platform add-ons with Helm and custom values. To go deeper into chart authoring, I built a set of charts with a shared library chart, service charts on top of it, and an umbrella chart that deploys them as subchart dependencies. It has a values schema and template checks as guardrails, 34 tests, CI that installs it on a kind cluster, and published versions in GHCR that Argo CD deploys with an ApplicationSet.
+> At work I deploy services with Kustomize and Argo CD, and I install platform add-ons with Helm and custom values. To go deeper into chart authoring, I built a set of charts with a shared library chart, service charts on top of it, and an umbrella chart that deploys them as subchart dependencies. It has a values schema and template checks as guardrails, 34 tests, CI that installs it on a kind cluster, and published versions in GHCR that Argo CD deploys with an ApplicationSet. Every release is scanned, and its images and charts are signed keylessly with Cosign, with an SBOM and SLSA provenance attached, all verified as a consumer would.
 
 It is a portfolio project, not production. Say so; the depth is what makes it credible.
 
@@ -56,6 +56,12 @@ Leave `replicas` out of the Deployment when autoscaling is on; otherwise every s
 **How do you roll back?**
 With the CLI, `helm rollback <release> <revision>`, which creates a new revision. Under Argo CD, revert the git change or pin the previous chart version.
 
+**Walk me through a release.**
+A branch and a PR. CI lints, renders, scans both images and installs on kind with `helm test`. Merge when green, then tag `main` with `v<version>`. The tag pipeline rescans, pushes, signs and attests the images, publishes and signs the charts, then verifies everything as a consumer. Chapter 8 has the steps.
+
+**A release failed halfway. What do you do?**
+Read the log before changing anything, and change one variable at a time. The first two release attempts here were denied by GHCR, and the first theory about why was wrong. Re-run the failed job on the same tag if every step is safe to repeat; otherwise fix the cause and release the next version. Never move a tag. Chapter 13, section 6, is the real write-up.
+
 **A release is stuck in `pending-upgrade`.**
 An earlier command was interrupted. Check `helm history`, then roll back to the last good revision.
 
@@ -78,6 +84,8 @@ An AppProject: allowed source repositories, allowed destination namespaces, no c
 - **Tekton**: not used. CI here is GitHub Actions; the same steps (test, build, scan, publish) map to Tekton Tasks in a Pipeline.
 - **Harbor**: not run. GHCR plays its part; the Helm side is identical (`helm push ... oci://harbor...`). Know robot accounts, Trivy scanning, tag immutability and replication (chapter 8).
 - **HashiCorp Vault**: not used here; secrets in production work came from AWS Secrets Manager through the Secrets Store CSI Driver. The chart's `existingSecret` works the same with Vault Secrets Operator or Agent Injector.
+
+Supply chain questions (scanning, SBOMs, signing, provenance, tags vs digests) are in [chapter 13](13-supply-chain-security.md#interview-questions).
 
 ## Practise out loud
 
