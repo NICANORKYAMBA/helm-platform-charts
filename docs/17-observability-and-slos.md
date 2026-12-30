@@ -290,6 +290,18 @@ Both are what the rules say, and both surprise people. The 14.4x branch clears w
 
 `kubectl set env` changes the Deployment behind Helm's back. That's fine in a drill namespace. In `platform-dev`, Argo CD's self-heal would revert it within seconds, so a drill there goes through a values change in git, or self-heal is paused for the drill and the pause is announced.
 
+### Promoting dev (release v0.3.0)
+
+The same order as chapter 9, for the same reason. Chart 0.2.0's schema refuses the `monitoring` key, so values that turn it on must not reach dev before the chart that knows it.
+
+1. Apply the AppProject from `main`. **The live project didn't allow ServiceMonitor or PrometheusRule yet.** Merging `gitops/project.yaml` doesn't change the cluster, because the gitops objects are applied by hand. Argo CD would have refused the sync.
+2. Apply the ApplicationSet at `chartVersion: 0.3.0`. Dev rolled to the signed 1.1.0 images with monitoring still off. The image pulls took about 10 minutes on this connection, and the old pods kept serving throughout (`maxUnavailable: 0`). The running digests match the ones the v0.3.0 workflow signed.
+3. Merge `environments/dev.yaml` (monitoring and SLOs on). Argo CD synced it within a minute: 2 ServiceMonitors, 2 PrometheusRules, 5 of 5 targets up, all four rule groups healthy.
+
+CI caught a gap first: the kind job installs with `dev.yaml`, and the kind cluster didn't know the ServiceMonitor and PrometheusRule kinds. It now applies those two CRDs from the chart archive that `install.sh` verifies, checked against the same SHA-256, and confirms the four objects exist.
+
+**What an idle service looks like.** Dev has no users, only probes, and the SLO ignores probes. So the error ratios are empty, or `NaN` (0 ÷ 0) once a counter exists but hasn't moved in the window. After 30 requests to a new route, node-api read `NaN`: the route's series was born holding 30, and `rate()` saw no increase (finding 7). A `NaN` never satisfies `>`, so no traffic never pages. On the dashboard it means "no traffic", not "no errors" and not "broken".
+
 ## 9. Findings
 
 1. **One gunicorn worker per scrape** (section 2). Half the requests were missing until multiprocess mode was on. Any pre-fork server (gunicorn, uWSGI, Puma, PHP-FPM) has the same problem. Test by counting: send N requests, then check that the counter rose by N.

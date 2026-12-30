@@ -227,6 +227,7 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - 30% of backend-api requests failed on purpose while both pods stayed Ready: `SLOErrorBudgetBurnFast` fired 3 minutes later and reached the `page` receiver, and the slow-burn ticket was inhibited; after the fix the page cleared in 27.7 minutes (the 30-minute window) and the ticket took over
 - the drill found that with zero errors the availability SLI read "no data" instead of 0; fixed, with a regression test that fails without the fix
 - `tests/slo-tests.sh`: 20 rules, 8 promtool test cases, SUCCESS
+- release `v0.3.0` checked with no registry login: images signed by `charts.yml@refs/tags/v0.3.0`, SBOMs (backend-api 98 components, node-api 21), SLSA provenance, charts signed. Dev promoted by GitOps to chart 0.3.0 with monitoring on: running digests match the signed ones, 5 of 5 targets up, SLO rules healthy
 
 CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
 
