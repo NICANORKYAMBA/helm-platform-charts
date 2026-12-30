@@ -12,6 +12,7 @@
 #   velero       -> bucket velero          (namespace backups, docs/19 section 3)
 #   etcd-backup  -> bucket etcd-backups    (control-plane snapshots, section 2)
 #   vault-backup -> bucket vault-backups   (Vault raft snapshots, section 4)
+#   harbor-backup -> bucket harbor-backups (Harbor's database dumps, section 4.3)
 # Keys live in ~/.dr-lab/ (mode 600), outside every repository, and are never printed.
 set -euo pipefail
 
@@ -30,7 +31,7 @@ mkdir -p "$DIR/s3-data"
 chmod 700 "$DIR"
 
 key() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
-for c in velero etcd-backup vault-backup admin; do
+for c in velero etcd-backup vault-backup harbor-backup admin; do
   f="$DIR/$c.env"
   [[ -s $f ]] || printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$(key 20)" "$(key 40)" > "$f"
 done
@@ -41,12 +42,14 @@ jq -n \
   --arg va "$(get velero AWS_ACCESS_KEY_ID)"       --arg vs "$(get velero AWS_SECRET_ACCESS_KEY)" \
   --arg ea "$(get etcd-backup AWS_ACCESS_KEY_ID)"  --arg es "$(get etcd-backup AWS_SECRET_ACCESS_KEY)" \
   --arg ta "$(get vault-backup AWS_ACCESS_KEY_ID)" --arg ts "$(get vault-backup AWS_SECRET_ACCESS_KEY)" \
+  --arg ha "$(get harbor-backup AWS_ACCESS_KEY_ID)" --arg hs "$(get harbor-backup AWS_SECRET_ACCESS_KEY)" \
   --arg aa "$(get admin AWS_ACCESS_KEY_ID)"        --arg as "$(get admin AWS_SECRET_ACCESS_KEY)" '
   def scoped($b): ["Read:\($b)", "Write:\($b)", "List:\($b)", "Tagging:\($b)"];
   {identities: [
     {name: "velero",       credentials: [{accessKey: $va, secretKey: $vs}], actions: scoped("velero")},
     {name: "etcd-backup",  credentials: [{accessKey: $ea, secretKey: $es}], actions: scoped("etcd-backups")},
     {name: "vault-backup", credentials: [{accessKey: $ta, secretKey: $ts}], actions: scoped("vault-backups")},
+    {name: "harbor-backup", credentials: [{accessKey: $ha, secretKey: $hs}], actions: scoped("harbor-backups")},
     {name: "admin",        credentials: [{accessKey: $aa, secretKey: $as}], actions: ["Admin", "Read", "Write", "List", "Tagging"]}
   ]}' > "$DIR/s3.json"
 
@@ -65,7 +68,7 @@ for _ in $(seq 1 30); do
   curl -s -o /dev/null "http://$ADDR:$PORT/" && break; sleep 2
 done
 aws_admin() { docker run --rm --network host --env-file "$DIR/admin.env" -e AWS_DEFAULT_REGION=us-east-1 "$AWS_IMAGE" --endpoint-url "http://$ADDR:$PORT" "$@"; }
-for b in velero etcd-backups vault-backups; do
+for b in velero etcd-backups vault-backups harbor-backups; do
   aws_admin s3api head-bucket --bucket "$b" >/dev/null 2>&1 || aws_admin s3api create-bucket --bucket "$b" >/dev/null
   aws_admin s3api put-bucket-versioning --bucket "$b" --versioning-configuration Status=Enabled
 done
