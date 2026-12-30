@@ -14,3 +14,21 @@ metadata:
     pod-security.kubernetes.io/audit: restricted
     # Kyverno policies/require-signed-images.yaml: only images signed by the release workflow
     policy.platform/signed-images: required
+---
+# Where Tekton pipelines run (docs/16). Pod Security can't be "restricted" or even "baseline" here:
+# the rootless BuildKit step needs seccomp Unconfined to create its own user namespace, and both
+# levels forbid that. So Pod Security only enforces "privileged" (nothing) and warns and audits at
+# "restricted", and the Kyverno policy policies/ci-pod-security.yaml enforces restricted with one
+# exception: the pinned BuildKit image may run with seccomp Unconfined, still non-root, with no
+# privileged mode, added capabilities or host access.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-ci
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.37
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.37
+    policy.platform/ci-pod-security: enforced

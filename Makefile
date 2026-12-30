@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -54,3 +54,6 @@ policy-test:     ## admission tests against the platform-dev guardrails (needs K
 
 rbac-test:       ## developer access tests in platform-dev (needs gitops/team-access.yaml, see docs/15)
 	./tests/rbac-tests.sh
+
+ci-policy-test:  ## admission tests for platform-ci pods (needs Kyverno and policies/ci-pod-security.yaml, see docs/16)
+	./tests/ci-policy-tests.sh
