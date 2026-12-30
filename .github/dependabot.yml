@@ -14,6 +14,11 @@ updates:
     directories: [/apps/backend-api, /apps/node-api]
     schedule:
       interval: weekly
+    # Digest and patch updates only. A new runtime (Node 22 -> 26, Python 3.11 -> 3.15)
+    # changes behaviour and support dates, so it is planned and tested on purpose.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: pip
     directory: /apps/backend-api
