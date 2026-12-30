@@ -111,19 +111,19 @@ A tag such as `node-api:1.0.1` is a movable label. Anyone who can push to the re
 ### Keyless signing (what CI does)
 
 ```bash
-cosign sign --yes ghcr.io/nicanorkyamba/node-api@sha256:...
+cosign sign --yes ghcr.io/nicanorkyamba/helm-platform-charts/node-api@sha256:...
 ```
 
 There is no private key to store, rotate or leak:
 
-1. The job gets a short-lived **OIDC token** from GitHub (`id-token: write`). It says "this is workflow `charts.yml` of repo X, running for tag `v0.1.1`".
+1. The job gets a short-lived **OIDC token** from GitHub (`id-token: write`). It says "this is workflow `charts.yml` of repo X, running for tag `v0.1.2`".
 2. Sigstore's **Fulcio** issues a certificate valid for about 10 minutes, with that identity inside it.
 3. Cosign signs the digest, and the signature is recorded in **Rekor**, a public, append-only transparency log. A signature made with a stolen token would show up there.
 
 Verifying checks the identity, not a key:
 
 ```bash
-cosign verify ghcr.io/nicanorkyamba/node-api:1.0.1 \
+cosign verify ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 \
   --certificate-identity-regexp '^https://github.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -164,7 +164,7 @@ A signature says *who*. An **attestation** is a signed statement *about* an arti
 * **Build provenance:** `actions/attest-build-provenance` records the source repository, commit, workflow, trigger and runner. GitHub documents that this, on GitHub-hosted runners, meets **SLSA Build Level 2** (signed provenance from a hosted build service). Level 3 additionally needs the build isolated from the workflow being built (a reusable workflow).
 
 ```bash
-gh attestation verify oci://ghcr.io/nicanorkyamba/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
+gh attestation verify oci://ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
 ```
 
 ## 5. Securing the pipeline itself
@@ -185,7 +185,26 @@ The scanner and the signer are code too:
 * **Base images pinned by digest** in the Dockerfiles, so a rebuild uses exactly what was scanned.
 * **Immutable versions:** `publish-charts.sh` and `publish-images` skip any version already in the registry. `helm package` embeds timestamps, so re-pushing an unchanged chart would give the same version a new digest and break every signature and pin that referred to it. The first release with signing skips `platform-lib 0.1.0`, which was published before signing existed, so the `verify` job reports it as a notice instead of failing.
 
-## 6. What this does not cover yet
+## 6. What went wrong on the first release, and the fix
+
+The first release tag, `v0.1.1`, failed, and the failure exposed a design flaw worth remembering.
+
+1. `node-api`'s push was **denied** by GHCR. A package called `node-api` already existed in the account from earlier, unrelated work, and it wasn't linked to this repository, so the workflow's token couldn't write to it.
+2. GitHub then cancelled the other matrix job, `backend-api`, **after its push and before its signing step**. An unsigned `backend-api:1.0.1` was left in the registry.
+3. The "skip versions that already exist" rule would have skipped that image on every later run, so it would **never have been signed**.
+
+Push and sign are two steps, so there is always a moment when an image is published but not yet signed. The fixes:
+
+| Fix | Why |
+|---|---|
+| An existing tag is skipped only if `cosign verify` shows **this workflow's** signature; otherwise the job fails | fail closed: an unsigned image under your name might be a half-finished run, a manual push or an attacker, and a person must decide |
+| `fail-fast: false` on the publish matrix | one app's failure no longer cancels the other mid-release |
+| Images are named `ghcr.io/<owner>/<repo>/<app>` | the package is linked to the repository and can't clash with another package of the same name |
+| The release became `v0.1.2`, and the `v0.1.1` tag was left where it was | a tag that was used for a release attempt is never moved or reused |
+
+The leftover unsigned image under the old name has to be deleted by hand (the workflow token is not allowed to delete packages). The other half of the answer is gap 2: once the cluster admits **only** images signed by this workflow, a stray unsigned image can't be deployed even if it exists.
+
+## 7. What this does not cover yet
 
 | Gap | Covered by |
 |---|---|
@@ -202,11 +221,11 @@ trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed node-api:1
 trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed node-api:1.0.1   # clean
 # misconfigurations
 helm template platform charts/platform -f environments/prod.yaml > /tmp/prod.yaml && trivy config /tmp/prod.yaml
-# verify the published release (after the v0.1.1 tag)
-cosign verify ghcr.io/nicanorkyamba/node-api:1.0.1 \
+# verify the published release (v0.1.2)
+cosign verify ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 \
   --certificate-identity-regexp '^https://github.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/nicanorkyamba/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
+gh attestation verify oci://ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
 ```
 
 The hands-on version, with a local registry, your own key pair and a tampered image, is Part 2 of Lab 02 in the CKAD repository.

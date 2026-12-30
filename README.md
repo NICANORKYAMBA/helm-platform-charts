@@ -85,10 +85,10 @@ Every image and chart that reaches the registry is scanned, described, signed an
 | Immutability | published image tags and chart versions are never overwritten |
 
 ```bash
-cosign verify ghcr.io/nicanorkyamba/node-api:1.0.1 \
+cosign verify ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 \
   --certificate-identity-regexp '^https://github.com/NICANORKYAMBA/helm-platform-charts/\.github/workflows/charts\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/nicanorkyamba/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
+gh attestation verify oci://ghcr.io/nicanorkyamba/helm-platform-charts/node-api:1.0.1 --repo NICANORKYAMBA/helm-platform-charts
 ```
 
 ## GitOps

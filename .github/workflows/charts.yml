@@ -109,6 +109,7 @@ jobs:
     needs: [test, images, deploy]
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false       # never cancel one app halfway between push and sign
       matrix:
         app: [backend-api, node-api]
     permissions:
@@ -125,16 +126,28 @@ jobs:
         id: ref
         run: |
           tag=$(sed -n 's/^  tag: "\([^"]*\)".*/\1/p' "charts/${{ matrix.app }}/values.yaml")
-          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.app }}" >> "$GITHUB_OUTPUT"
+          # ghcr.io/<owner>/<repo>/<app>: the package is linked to this repository, and can't clash
+          # with an unrelated package of the same name elsewhere in the account
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.app }}" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Skip versions that are already published (image tags are never overwritten)
+      - name: Skip versions already published and signed (image tags are never overwritten)
         id: exists
         run: |
-          if docker manifest inspect "${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}" >/dev/null 2>&1; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }} already exists; not rebuilding it"
+          ref="${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}"
+          if docker manifest inspect "$ref" >/dev/null 2>&1; then
+            # Fail closed: an existing tag is only trusted if this workflow signed it. Anything else
+            # (a half-finished run, a manual push, an attacker) needs a person to look at it.
+            if cosign verify "$ref" \
+                 --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/\.github/workflows/charts\.yml@refs/tags/v" \
+                 --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1; then
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              echo "$ref already exists and is signed by this workflow; not rebuilding it"
+            else
+              echo "::error::$ref exists but has no signature from this workflow. Investigate it, then delete it or bump the version."
+              exit 1
+            fi
           fi
       - name: Build, scan again with today's vulnerability data, push
         if: steps.exists.outputs.published != 'true'
@@ -224,7 +237,7 @@ jobs:
           issuer=https://token.actions.githubusercontent.com
           for app in backend-api node-api; do
             tag=$(sed -n 's/^  tag: "\([^"]*\)".*/\1/p' "charts/$app/values.yaml")
-            ref="ghcr.io/$owner/$app:$tag"
+            ref="ghcr.io/${GITHUB_REPOSITORY,,}/$app:$tag"
             cosign verify "$ref" --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
             cosign verify-attestation "$ref" --type cyclonedx \
               --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
