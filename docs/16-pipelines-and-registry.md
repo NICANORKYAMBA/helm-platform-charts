@@ -254,13 +254,14 @@ Both checks run inside the cluster, in a pod with the pinned cosign v3.1.7 image
 
 ### Findings
 
-Five things went wrong on the way, and each one is a real-world trap:
+Six things went wrong on the way, and each one is a real-world trap:
 
 1. **Chains ignored `imagePullSecrets`.** Signing failed with `UNAUTHORIZED` and an anonymous token. Chains v0.30 reads registry credentials only from the ServiceAccount's `secrets:` list, not `imagePullSecrets` (its docs say otherwise). Fixed in [`gitops/ci.yaml`](../gitops/ci.yaml).
 2. **Harbor refused to serve the attestation.** Harbor treats cosign's `.att` artifact as an image. It can't scan it, the scan errors, and the project's vulnerability policy then refuses it, so verification failed although signing had worked. Fixed by storing signatures and attestations in their own project, `platform-signatures`, which has no vulnerability policy because nothing in it runs. (Harbor recognizes `.sig` as a signature accessory, but not `.att`.)
 3. **Moving the storage didn't move old signatures.** An image signed *before* the move kept its signature in `platform/backend-api`. Running it again didn't write a new one, so verifying at the new location said "no signatures found". Changing where signatures live means re-signing or rebuilding everything already in use. The admission tests show that image being refused.
 4. **Signing raced Harbor's scan.** A fresh build failed to sign: `PROJECTPOLICYVIOLATION: The image's vulnerability scan is in [progress]`. Harbor refuses pulls until its scan-on-push finishes, and Chains signs the moment the TaskRun ends. Fixed with the **wait-for-harbor-scan** step: it polls `GET /api/v2.0/projects/platform/repositories/<repo>/artifacts/<digest>?with_scan_overview=true` until `scan_status` is `Success`, and fails on Critical. The TaskRun now ends only after Harbor has finished (5 s in the last run). Chains signs only images Harbor has already cleared, and the run shows Harbor's verdict too. The robot needed one more permission for this: read access to artifacts in `platform`.
 5. **The credentials were copied into every step** (`warning: unsuccessful cred copy`). That's Tekton's `creds-init`, triggered by the ServiceAccount secret from finding 1. Turned off (section 4).
+6. **The provenance didn't say which commit was built.** It listed every step image by digest, but `resolvedDependencies` had no source: the commit was only an untyped result, base64-encoded under `byproducts`. A policy can't bind an image to a commit from that. Chains needs **type hints**, results named exactly `CHAINS-GIT_URL` and `CHAINS-GIT_COMMIT`. With those, the provenance records `git+https://github.com/NICANORKYAMBA/helm-platform-charts.git` with digest `sha1:<commit>`. That was verified on a `node-api` build: the digest was the exact branch head that was built.
 
 ### What a Chains signature proves, and what it doesn't
 
@@ -337,7 +338,7 @@ The lesson: when a security tool says no, find out *why* before you change the p
 
 | Gap | Next step |
 |---|---|
-| Kyverno checks the Chains signature but not the provenance (section 8) | add the provenance checks when kyverno/kyverno#18898 ships, pinning the namespace the TaskRun ran in as well as the Task and repository |
+| Kyverno checks the Chains signature but not the provenance (section 8) | add the provenance checks when kyverno/kyverno#18898 ships, pinning the namespace the TaskRun ran in, the Task, and the source repository in `resolvedDependencies` (finding 6) |
 | No transparency log, so a signature can't be checked against a public record, and a stolen key leaves no trace | a private Rekor, or a KMS key whose use is audited |
 | The signing key is a Kubernetes Secret | a KMS key (Chains supports it), so the private key never leaves the KMS |
 | Anyone with `edit` in a namespace can create TaskRuns, and Chains signs their reported digest | restrict Chains to `platform-ci` runs in the provenance check, and remove the aggregated TaskRun rights from `edit` |
