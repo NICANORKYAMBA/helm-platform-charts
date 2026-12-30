@@ -34,9 +34,15 @@ jobs:
       - name: Validate rendered manifests against the Kubernetes API schemas
         run: |
           curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          # Built-in kinds use kubeconform's default schemas. CRD kinds (ESO's
+          # ExternalSecret) use schemas committed under schema/crds/, generated
+          # from the CRD version the cluster runs. Skipping unknown kinds with
+          # -ignore-missing-schemas would let a broken ExternalSecret through.
           for env in dev prod; do
             helm template platform charts/platform -f "environments/$env.yaml" \
-              | ./kubeconform -strict -summary -kubernetes-version 1.33.0 -
+              | ./kubeconform -strict -summary -kubernetes-version 1.33.0 \
+                  -schema-location default \
+                  -schema-location 'schema/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -
           done
       - name: Scan rendered manifests for misconfigurations (fail on HIGH and CRITICAL)
         run: |
@@ -79,6 +85,17 @@ jobs:
           docker build -t backend-api:1.0.1 apps/backend-api
           docker build -t node-api:1.0.1 apps/node-api
           kind load docker-image backend-api:1.0.1 node-api:1.0.1 --name charts
+      - name: Install External Secrets with a fake store
+        run: |
+          # dev.yaml turns on externalSecret for backend-api. CI has no Vault, so a SecretStore
+          # named vault uses ESO's Fake provider: the chart's ExternalSecret, the Secret ESO
+          # creates and the pods that load it are all exercised, with test values.
+          helm upgrade --install external-secrets oci://ghcr.io/external-secrets/charts/external-secrets \
+            --version 3.0.0 -n external-secrets --create-namespace \
+            -f cluster/external-secrets/values.yaml --wait --timeout 5m
+          kubectl create namespace platform-dev
+          kubectl apply -f tests/fixtures/fake-secret-store.yaml
+          kubectl wait -n platform-dev secretstore/vault --for=condition=Ready --timeout=2m
       - name: Install
         run: |
           helm dependency build charts/backend-api
@@ -92,6 +109,12 @@ jobs:
         run: |
           kubectl rollout status deploy -l app.kubernetes.io/instance=platform -n platform-dev
           helm test platform -n platform-dev --logs
+          kubectl wait -n platform-dev externalsecret/platform-backend-api --for=condition=Ready --timeout=2m
+          # the pods got the keys from the store (lengths only: never print secret values)
+          for k in API_KEY DB_PASSWORD; do
+            n="$(kubectl exec -n platform-dev deploy/platform-backend-api -- printenv "$k" | tr -d '\n' | wc -c)"
+            echo "$k: $n characters"; test "$n" -gt 0
+          done
       - name: Upgrade and roll back
         run: |
           helm upgrade platform charts/platform -n platform-dev -f environments/dev.yaml \
@@ -102,7 +125,7 @@ jobs:
       - name: Diagnostics on failure
         if: failure()
         run: |
-          kubectl get pods,events -n platform-dev
+          kubectl get pods,events,secretstores,externalsecrets -n platform-dev
           kubectl describe pods -n platform-dev
 
   publish-images:

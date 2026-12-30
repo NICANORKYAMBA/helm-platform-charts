@@ -18,7 +18,7 @@ lint: deps       ## lint every chart, and the umbrella with each environment's v
 	helm lint charts/platform -f environments/dev.yaml
 	helm lint charts/platform -f environments/prod.yaml
 
-test:            ## run the 34 chart tests
+test:            ## run the 41 chart tests
 	./tests/run-tests.sh
 
 render: deps     ## print what would be applied for ENV (default dev)

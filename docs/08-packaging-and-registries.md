@@ -66,7 +66,7 @@ Nothing reaches `main` directly, and nothing is published by hand. A release goe
 git switch -c release/0.2.0                 # 1. a branch for the change
 # bump every chart that changed, and every chart that contains it (here: the services and platform)
 helm dependency update charts/platform      #    keeps Chart.lock in step with the new versions
-bash tests/run-tests.sh                     #    34 checks, locally first
+bash tests/run-tests.sh                     #    41 checks, locally first
 git commit -am "Charts 0.2.0: ..." && git push -u origin release/0.2.0
 gh pr create --base main                    # 2. a pull request: CI runs test, image scan and kind deploy
 gh pr merge --merge --delete-branch         # 3. merge only when CI is green; the branch is deleted
