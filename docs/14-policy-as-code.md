@@ -34,7 +34,7 @@ helm upgrade --install kyverno oci://ghcr.io/kyverno/charts/kyverno --version 3.
   -n kyverno --create-namespace --wait
 ```
 
-Four controllers start: admission (the webhook that matters here), background, cleanup and reports. This is a single-replica lab install. In production the admission controller runs 3 replicas, because the policy fails closed (section 5).
+Four controllers start: admission (the webhook that matters here), background, cleanup and reports. This is a single-replica lab install. In production the admission controller runs 3 replicas, because the policy fails closed when Kyverno crashes (section 6).
 
 ## 3. The policy, line by line
 
@@ -52,7 +52,7 @@ spec:
 ```
 
 - **`namespaceSelector`**: the policy only applies where the platform team has opted a namespace in. `platform-sandbox`, where you experiment with locally built images, isn't labelled, so it isn't affected.
-- **`failurePolicy: Fail`**: if Kyverno can't answer (down, or too slow), the pod is refused. A security control that allows everything when it's broken isn't a control.
+- **`failurePolicy: Fail`**: if Kyverno can't answer (crashed, or too slow), the pod is refused. A security control that allows everything when it's broken isn't a control. It doesn't help if Kyverno is *scaled to zero*, because then Kyverno removes its webhooks altogether (sections 6 and 7).
 
 ```yaml
   autogen:
@@ -155,13 +155,33 @@ kubectl -n platform-dev get events --field-selector reason=FailedCreate
 
 **`context deadline exceeded` calling the webhook.** The first verification after Kyverno starts fetches Sigstore's trust data and talks to Rekor and the registry: about 12 s here, and the very first one exceeded the original 20 s timeout. The policy now uses the maximum, 30 s, and later checks of the same image take about 2 s. A ReplicaSet retries on its own, so a slow first pod delays a rollout but doesn't break it.
 
-**Kyverno is down.** Pods in labelled namespaces can't be created (fail closed), and pods that are already running keep running. Kyverno's own namespace and `kube-system` are excluded, so the cluster can always recover. In production: 3 admission replicas, a PodDisruptionBudget, and an alert on the webhook's error rate.
+**Kyverno is down.** It depends on *how* it went down. Both cases were tested here:
+
+| Event | Kyverno's webhooks | New pods in guarded namespaces |
+|---|---|---|
+| The admission pod crashes, is evicted, or its node dies | stay registered | refused: `failed calling webhook` (fails **closed**) |
+| The admission Deployment is **scaled to 0** | **removed by Kyverno** on shutdown, on purpose, so a cluster can't deadlock | admitted **unchecked**, not even pinned to a digest (fails **open**) |
+
+Running pods are never affected: admission only judges new requests. Kyverno's own namespace and `kube-system` are excluded from its webhooks, so the cluster can always recover.
 
 **"no signatures found" for a vendor image that is signed.** Check whether the vendor uses a separate signature repository (`COSIGN_REPOSITORY`), as Kyverno does.
 
 **A new release is refused.** Check the release run's `verify` job first. The policy accepts any `v*` tag of `charts.yml`, so a signed release passes without a policy change. Never "fix" a refusal by widening the identity regex until it passes: find out *why* the signature doesn't match.
 
-## 7. What this doesn't cover yet
+## 7. Every way around the guardrails
+
+A guardrail is only as strong as the easiest way to switch it off. Each path was checked as a team's namespace admin, the ServiceAccount bound to the built-in `admin` ClusterRole in its namespace (CKAD Lab 14, Exercise 14):
+
+| Bypass | Result here | Defence |
+|---|---|---|
+| Remove the policy label from your own namespace | `Forbidden`: Namespaces are cluster-scoped | the platform team owns namespaces (`gitops/namespaces.yaml`), and the AppProject forbids cluster-scoped objects |
+| Edit or delete the policy, or Kyverno's webhook configurations | `no`: cluster-scoped | only platform admins, through reviewed PRs |
+| Create a `PolicyException` in your own namespace | **allowed**: Kyverno's chart aggregates this right into `admin`. The object is created, then **ignored**, because this install runs with `--enablePolicyException=false` | keep exceptions off. If you need them, enable them only with `--exceptionNamespace=<a namespace only the security team can write to>`, and give each exception an `expiresAt` |
+| Scale Kyverno's admission controller to 0 | admission fails **open** (section 6) | RBAC: only platform admins in the `kyverno` namespace; 3 replicas and a PodDisruptionBudget; alert on Kyverno's replica count and on any change to its webhook configurations (API audit log) |
+
+The PolicyException row is the one to remember. It's safe today only because of a default. The day someone enables exceptions "for one emergency", every team can exempt itself from every policy.
+
+## 8. What this doesn't cover yet
 
 | Gap | Next step |
 |---|---|
@@ -169,7 +189,7 @@ kubectl -n platform-dev get events --field-selector reason=FailedCreate
 | Policies aren't tested in CI | run the Kyverno CLI (`kyverno test`) on every pull request that touches `policies/` |
 | The namespace file and ApplicationSet are applied by hand | app of apps: a privileged platform Application that owns `gitops/` (chapter 9) |
 | Other policies teams usually add | require resource limits, forbid `latest` and `hostPath`, require NetworkPolicies, restrict registries in every namespace |
-| Single-replica Kyverno | HA admission controller, PodDisruptionBudget, monitoring |
+| Single-replica Kyverno, and a scale to 0 switches every policy off | HA admission controller, PodDisruptionBudget, alerts on replicas and webhook changes (section 7) |
 
 ## Interview questions
 
@@ -180,7 +200,10 @@ Pushing is easy; signing as the release workflow isn't, because the signing iden
 Both. PSA is built in and checks how a pod runs. Kyverno checks what runs (signatures, attestations), plus custom rules PSA can't express.
 
 **Why `failurePolicy: Fail`?**
-Fail open means an attacker only has to slow or crash the webhook. Fail closed means a Kyverno outage blocks new pods, so run it highly available and monitor it.
+Fail open means an attacker only has to slow or crash the webhook. Fail closed means a Kyverno outage blocks new pods, so run it highly available and monitor it. One catch, found by testing: on a **scale to zero**, Kyverno removes its own webhooks, so `failurePolicy` never comes into play and admission fails open. Who may scale it matters as much as the policy.
+
+**How could a team get around your policy?**
+Not by relabelling its namespace or editing the policy: both are cluster-scoped. The two real paths were a `PolicyException` (the `admin` role can create them; they're ignored only because exceptions are disabled) and scaling Kyverno to zero. Both are closed with RBAC on Kyverno's namespace, exceptions restricted to one security-owned namespace, and alerts.
 
 **Why did you turn off autogen?**
 The policy rewrites images to digests. On a Deployment, that conflicts with Argo CD's view of git, and the two would fight forever. On Pods, git stays the source of truth and the nodes still pull the exact verified digest. The trade-off is that refusals show on the ReplicaSet.
@@ -190,3 +213,5 @@ Signed images first, then a throwaway namespace in Deny mode, then a negative te
 
 **Why can't the application team set its own namespace labels?**
 Then they could switch off their own guardrails. The AppProject forbids cluster-scoped objects, and the platform team owns namespaces.
+
+Practice for every answer in this chapter: [CKAD Lab 14, Part 2](https://github.com/NICANORKYAMBA/CKAD/blob/main/labs/14-serviceaccounts-rbac-admission/exercises.md).
