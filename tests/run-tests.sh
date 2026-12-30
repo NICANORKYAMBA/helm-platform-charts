@@ -78,6 +78,16 @@ expect_reject "typo in a values key"             "additional properties 'replica
 expect_reject "probe path without leading slash" "does not match pattern '^/'"                       node-api   --set probes.liveness.path=health
 expect_reject "autoscaling min above max"        "minReplicas cannot exceed maxReplicas"                backend-api --set autoscaling.enabled=true --set autoscaling.minReplicas=6 --set autoscaling.maxReplicas=3
 expect_reject "unknown environment name"         "/global/environment"                platform   --set global.environment=qa
+expect_reject "externalSecret and existingSecret together" "set either externalSecret or existingSecret" backend-api --set externalSecret.enabled=true --set externalSecret.key=platform/dev/x --set existingSecret=s
+expect_reject "externalSecret without a key"     "externalSecret.key is required"        backend-api --set externalSecret.enabled=true
+expect_reject "externalSecret key with a bad path" "/externalSecret/key"                 node-api   --set externalSecret.enabled=true --set externalSecret.key=../prod/x
+expect_reject "externalSecret refresh not a duration" "/externalSecret/refreshInterval"  node-api   --set externalSecret.enabled=true --set externalSecret.key=a/b --set externalSecret.refreshInterval=hourly
+
+echo "== ExternalSecret wiring"
+es=$(helm template t charts/backend-api --set externalSecret.enabled=true --set externalSecret.key=platform/dev/backend-api)
+if grep -q '^kind: ExternalSecret' <<<"$es" && grep -q 'key: platform/dev/backend-api' <<<"$es"; then ok "ExternalSecret renders with the store path"; else bad "ExternalSecret not rendered"; fi
+if [ "$(grep -A1 'secretRef:' <<<"$es" | grep -c 'name: t-backend-api')" = 1 ]; then ok "Deployment loads the Secret the ExternalSecret creates"; else bad "Deployment secretRef does not match the ExternalSecret target"; fi
+if ! helm template t charts/backend-api | grep -q 'kind: ExternalSecret'; then ok "no ExternalSecret unless enabled"; else bad "ExternalSecret rendered by default"; fi
 
 echo
 echo "Passed: $pass  Failed: $fail"

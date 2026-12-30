@@ -1,0 +1,20 @@
+# External Secrets Operator for the lab cluster (docs/15). Chart and image are signed keylessly by
+# the project's GitHub workflows; verify before installing:
+#   cosign verify ghcr.io/external-secrets/charts/external-secrets:3.0.0 \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-identity-regexp '^https://github.com/external-secrets/'
+#
+# helm upgrade --install external-secrets oci://ghcr.io/external-secrets/charts/external-secrets \
+#   --version 3.0.0 -n external-secrets --create-namespace -f cluster/external-secrets/values.yaml
+installCRDs: true
+resources:
+  requests: { cpu: 10m, memory: 64Mi }
+  limits: { cpu: 200m, memory: 256Mi }
+webhook:
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { cpu: 100m, memory: 128Mi }
+certController:
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { cpu: 100m, memory: 128Mi }

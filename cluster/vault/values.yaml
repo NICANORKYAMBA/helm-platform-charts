@@ -1,0 +1,50 @@
+# HashiCorp Vault for the lab cluster: one server, Raft storage, no sidecar injector
+# (External Secrets Operator reads from Vault instead). See docs/15.
+#
+# helm upgrade --install vault hashicorp/vault --version 0.35.0 -n vault --create-namespace \
+#   -f cluster/vault/values.yaml
+injector:
+  enabled: false
+
+server:
+  image:
+    repository: hashicorp/vault
+    # HashiCorp doesn't publish Sigstore signatures for this image, so it's pinned by digest
+    # (docker buildx imagetools inspect hashicorp/vault:2.2.2) and scanned instead (docs/15).
+    tag: "2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6"
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+  # local-path (minikube addon storage-provisioner-rancher) creates the volume on the node the pod
+  # runs on. minikube's default "standard" class creates it on the control-plane node only, so on a
+  # 2-node cluster the pod gets an empty root-owned directory and Vault fails with "permission denied".
+  dataStorage:
+    enabled: true
+    size: 1Gi
+    storageClass: local-path
+  auditStorage:
+    enabled: true          # every request is logged (docs/15)
+    size: 1Gi
+    storageClass: local-path
+  standalone:
+    enabled: true
+    config: |
+      ui = false
+      listener "tcp" {
+        address     = "[::]:8200"
+        cluster_address = "[::]:8201"
+        # Lab only: plain HTTP inside the cluster. Production terminates TLS here (docs/15).
+        tls_disable = 1
+      }
+      storage "raft" {
+        path = "/vault/data"
+      }
+      api_addr     = "http://vault.vault.svc:8200"
+      cluster_addr = "http://vault-0.vault-internal:8201"
+      disable_mlock = true
+  # Vault calls the TokenReview API to check ServiceAccount tokens (Kubernetes auth method)
+  authDelegator:
+    enabled: true
+
+ui:
+  enabled: false

@@ -169,6 +169,32 @@
       "type": "string",
       "description": "Name of a Secret created outside the chart (for example by the Secrets Store CSI Driver or Vault)."
     },
+    "externalSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Create the Secret with External Secrets Operator from the platform's SecretStore (docs/15).",
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "secretStore": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9][a-z0-9/_-]*[a-z0-9]$",
+          "description": "Path in the secret store, for example platform/dev/backend-api"
+        },
+        "refreshInterval": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m|h)$"
+        }
+      }
+    },
     "env": {
       "type": "array"
     },
