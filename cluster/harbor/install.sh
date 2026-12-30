@@ -25,6 +25,7 @@ fi
 source "$LAB/secrets.env"
 
 kubectl create namespace harbor --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n harbor get secret harbor-tls >/dev/null 2>&1 || ./tls.sh     # HTTPS certificate from the lab CA
 kubectl -n harbor create secret generic harbor-admin --from-env-file=<(echo "HARBOR_ADMIN_PASSWORD=$HARBOR_ADMIN_PASSWORD") \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n harbor create secret generic harbor-secret-key --from-env-file=<(echo "secretKey=$SECRET_KEY") \

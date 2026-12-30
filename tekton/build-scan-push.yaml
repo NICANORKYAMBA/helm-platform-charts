@@ -1,8 +1,13 @@
 # Build an image from a git revision, scan it, and push it to Harbor only if the scan passes
-# (docs/16). One pod, four steps, sharing an emptyDir:
-#   clone  ->  build (rootless BuildKit, to a tarball)  ->  scan (Trivy)  ->  push (crane)
+# (docs/16). One pod, five steps, sharing an emptyDir:
+#   clone -> build (rootless BuildKit, to a tarball) -> scan (Trivy) -> push (crane)
+#   -> wait-for-harbor-scan (Harbor's own verdict on the pushed digest)
 # Nothing reaches the registry before the scan passes. Harbor scans again on push and refuses
-# pulls if a High or Critical finding appears later.
+# pulls if a Critical finding appears later. Tekton Chains then signs the pushed digest and
+# attaches SLSA provenance, which Kyverno checks before anything runs it.
+#
+# The last step matters for Chains: Harbor refuses pulls while its scan-on-push is still running,
+# and Chains signs as soon as the TaskRun ends, so without the wait the signing races the scan.
 #
 # Every step runs non-root with Pod Security "restricted" settings, except the BuildKit step,
 # which gets exactly the exception in policies/ci-pod-security.yaml. Step images are pinned by
@@ -39,6 +44,9 @@ spec:
         items: [{key: .dockerconfigjson, path: config.json}]
     - name: buildkit-state
       emptyDir: {}
+    - name: harbor-ca
+      configMap:
+        name: harbor-ca        # the lab CA (cluster/harbor/tls.sh)
   steps:
     - name: clone
       image: docker.io/alpine/git:v2.56.1@sha256:6b1d697616ee661cada7b2eb3e46202087ccb6aa14cdee2b316b3cf0f2930d06
@@ -97,16 +105,60 @@ spec:
           --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
     - name: push
       image: gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
-      env: [{name: DOCKER_CONFIG, value: /docker-config}]
+      env:
+        - {name: DOCKER_CONFIG, value: /docker-config}
+        - {name: SSL_CERT_DIR, value: /etc/ssl/certs:/etc/harbor-ca}   # trust the lab CA too
       securityContext: *restricted
-      volumeMounts: [{name: harbor-push, mountPath: /docker-config, readOnly: true}]
+      volumeMounts:
+        - {name: harbor-push, mountPath: /docker-config, readOnly: true}
+        - {name: harbor-ca, mountPath: /etc/harbor-ca, readOnly: true}
       script: |
         #!/busybox/sh
         set -eu
         tag=$(cut -c1-12 "$(results.COMMIT.path)")
         ref="$(params.image):$tag"
-        # Harbor serves plain HTTP inside the lab cluster (docs/16)
-        out=$(crane push --insecure "$(workspaces.work.path)/out/image.tar" "$ref")
+        # HTTPS, verified against the lab CA. IMAGE_URL and IMAGE_DIGEST are the results
+        # Tekton Chains looks for: it signs that digest when the TaskRun succeeds (docs/16, section 7)
+        out=$(crane push "$(workspaces.work.path)/out/image.tar" "$ref")
         printf '%s' "$ref" > "$(results.IMAGE_URL.path)"
         printf '%s' "${out##*@}" > "$(results.IMAGE_DIGEST.path)"
         echo "pushed $out"
+    - name: wait-for-harbor-scan
+      # curl only. Unsigned upstream (no cosign signature on the image), so pinned by digest.
+      image: docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+      securityContext: *restricted
+      volumeMounts:
+        - {name: harbor-push, mountPath: /docker-config, readOnly: true}
+        - {name: harbor-ca, mountPath: /etc/harbor-ca, readOnly: true}
+      timeout: 10m
+      script: |
+        #!/bin/sh
+        set -eu
+        image=$(params.image)                 # harbor.harbor.svc.cluster.local/platform/<repo>
+        host=${image%%/*}; rest=${image#*/}; project=${rest%%/*}; repo=${rest#*/}
+        digest=$(cat "$(results.IMAGE_DIGEST.path)")
+        url="https://$host/api/v2.0/projects/$project/repositories/$repo/artifacts/$digest?with_scan_overview=true"
+        # the robot's credentials, read from the mounted docker config and handed to curl on
+        # stdin, so they never appear in a process argument list
+        auth=$(sed -n 's/.*"auth": *"\([^"]*\)".*/\1/p' /docker-config/config.json)
+        for i in $(seq 1 60); do
+          body=$(printf 'header = "Authorization: Basic %s"\n' "$auth" |
+            curl -fsS -K - --cacert /etc/harbor-ca/ca.crt -H 'Accept: application/json' "$url")
+          status=$(printf '%s' "$body" | sed -n 's/.*"scan_status": *"\([^"]*\)".*/\1/p')
+          severity=$(printf '%s' "$body" | sed -n 's/.*"severity": *"\([^"]*\)".*/\1/p')
+          case $status in
+            Success)
+              echo "Harbor scan finished: highest severity ${severity:-None}"
+              if [ "$severity" = Critical ]; then
+                echo "Harbor found a Critical vulnerability; it will refuse pulls of $digest" >&2
+                exit 1
+              fi
+              exit 0 ;;
+            Error|Stopped)
+              echo "Harbor scan ended with status $status" >&2; exit 1 ;;
+          esac
+          echo "Harbor scan status: ${status:-not started} (try $i)"
+          sleep 5
+        done
+        echo "Harbor did not finish scanning within 5 minutes" >&2
+        exit 1

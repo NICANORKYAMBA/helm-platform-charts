@@ -1,0 +1,73 @@
+# Admit an image from the in-cluster Harbor only if Tekton Chains signed it (docs/16, section 8).
+# The counterpart of require-signed-images.yaml, which covers every other image and skips
+# Harbor's. Applies to the same namespaces: policy.platform/signed-images=required.
+#
+# Chains signs with a key (cluster/tekton/chains.pub), not keylessly, and the lab has no
+# transparency log, so the tlog and SCT checks are off: the key alone is the trust root.
+# Signatures live in a separate Harbor project (platform-signatures), read with Kyverno's own
+# pull-only robot (Secret kyverno/harbor-pull, cluster/harbor/configure.sh).
+#
+# What this does NOT check yet: the SLSA provenance Chains attaches. Kyverno 1.20.0 accepts a
+# key signature without a transparency-log entry but refuses the attestation on the same image
+# ("cosign bundle verification failed"), whatever insecureIgnoreTlog says
+# (kyverno/kyverno#19081 and #17109; fix in #18898, not merged). The legacy ClusterPolicy engine
+# that could check it no longer runs in 1.20. cosign verifies the attestation fine (docs/16).
+# Once the fix ships, add the provenance attestation and these validations:
+#   verifyAttestationSignatures(image, attestations.provenance, [attestors.chains]) > 0
+#   extractPayload(image, attestations.provenance).predicate: runDetails.builder.id ==
+#     https://tekton.dev/chains/v2, buildDefinition.externalParameters.runSpec.taskRef.name ==
+#     build-scan-push, and the url param == this repository.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: require-chains-signed-images
+  annotations:
+    policies.kyverno.io/title: Require Harbor images signed by Tekton Chains
+    policies.kyverno.io/description: >-
+      Images from harbor.harbor.svc.cluster.local/platform must carry a signature made with the
+      cluster's Tekton Chains key.
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchLabels:
+        policy.platform/signed-images: required
+  autogen:
+    podControllers:
+      controllers: []
+  matchImageReferences:
+    # the exact complement of the exception in require-signed-images.yaml, so every image is
+    # checked by exactly one of the two (a glob's * might not match the same names)
+    - expression: "ref.startsWith('harbor.harbor.svc.cluster.local/platform/')"
+  credentials:
+    secrets: [harbor-pull]          # in the kyverno namespace
+  validationConfigurations:
+    mutateDigest: true              # the Pod runs the exact digest that was verified
+    verifyDigest: true
+    required: true
+  attestors:
+    - name: chains
+      cosign:
+        key:
+          data: |
+            -----BEGIN PUBLIC KEY-----
+            MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqdmdqTCmcMIWebJLq+rIQI2MyOmT
+            9xDeiXIQcTRj0ABh4Dz5Gmzh6SXA2SETApjOM+20LMtZ95caaXr3oyW8CQ==
+            -----END PUBLIC KEY-----
+        ctlog:
+          insecureIgnoreTlog: true
+          insecureIgnoreSCT: true
+        source:
+          repository: harbor.harbor.svc.cluster.local/platform-signatures/chains
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.chains])).all(e, e > 0)
+      message: every Harbor image must be signed by Tekton Chains

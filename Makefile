@@ -49,7 +49,7 @@ publish-local:   ## push every chart to a throwaway local OCI registry on port 5
 	./scripts/publish-charts.sh oci://localhost:5001/charts --plain-http
 	docker rm -f hpc-registry
 
-policy-test:     ## admission tests against the platform-dev guardrails (needs Kyverno, see docs/14)
+policy-test:     ## admission tests against the platform-dev guardrails (needs Kyverno, see docs/14; Harbor cases docs/16)
 	./tests/policy-tests.sh
 
 rbac-test:       ## developer access tests in platform-dev (needs gitops/team-access.yaml, see docs/15)

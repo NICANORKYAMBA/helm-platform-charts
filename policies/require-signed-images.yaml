@@ -30,8 +30,11 @@ spec:
     podControllers:
       controllers: []
   # Every image is checked, not only ours: anything not signed by the workflow is refused.
+  # The one exception is the platform project of the in-cluster Harbor: those images are built
+  # and signed inside the cluster by Tekton Chains, and require-chains-signed-images.yaml checks
+  # them. Harbor's other projects are not excepted, so their images are refused here.
   matchImageReferences:
-    - glob: "*"
+    - expression: "!ref.startsWith('harbor.harbor.svc.cluster.local/platform/')"
   validationConfigurations:
     mutateDigest: true     # the Pod runs the exact digest that was verified
     verifyDigest: true

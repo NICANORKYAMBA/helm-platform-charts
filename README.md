@@ -24,8 +24,8 @@ gitops/                         Argo CD AppProject, OCI repository and Applicati
 scripts/publish-charts.sh       package all charts in dependency order and push to an OCI registry
 apps/                           the two sample services and their Dockerfiles
 tests/run-tests.sh              lint, render and guardrail tests
-tekton/                         in-cluster pipeline: build, scan, push to Harbor (docs/16)
-cluster/                        installs for Vault, ESO, Tekton and Harbor on the lab cluster
+tekton/                         in-cluster pipeline: build, scan, push to Harbor, signed by Chains (docs/16)
+cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor and Kyverno values on the lab cluster
 policies/                       Kyverno policies (signed images; CI pod security)
 docs/                           the learning guide, and the solution to its exercise
 Makefile                        shortcuts: make help
@@ -128,13 +128,14 @@ backend-api:
 
 ## Pipelines in the cluster
 
-For teams that can't build on GitHub, the same build, scan and push runs inside the cluster: a Tekton pipeline in `platform-ci` builds with rootless BuildKit, refuses fixable High and Critical findings, and pushes to a private Harbor. See [chapter 16](docs/16-pipelines-and-registry.md).
+For teams that can't build on GitHub, the same build, scan and push runs inside the cluster: a Tekton pipeline in `platform-ci` builds with rootless BuildKit, refuses fixable High and Critical findings, pushes to a private Harbor over TLS, and Tekton Chains signs the result. See [chapter 16](docs/16-pipelines-and-registry.md).
 
 | Layer | Refuses |
 |---|---|
 | Tekton Task [`build-scan-push`](tekton/build-scan-push.yaml) | pushing an image with fixable High or Critical findings: it's scanned as a tarball, before it reaches the registry |
 | Kyverno [`ci-pod-security`](policies/ci-pod-security.yaml) | anything below Pod Security `restricted` in `platform-ci`. The single exception is the pinned rootless BuildKit image's seccomp profile. `make ci-policy-test`: 13 cases |
-| Harbor project `platform` ([`cluster/harbor/configure.sh`](cluster/harbor/configure.sh)) | pulls of images with any Critical finding, overwriting or deleting a tag, and pushes outside `platform` by the pipeline's robot |
+| Harbor project `platform` ([`cluster/harbor/configure.sh`](cluster/harbor/configure.sh)) | pulls of images with any Critical finding, overwriting or deleting a tag, and pushes by the pipeline's robot anywhere but `platform` and `platform-signatures` |
+| Kyverno [`require-chains-signed-images`](policies/require-chains-signed-images.yaml) | running a Harbor image in `platform-dev` that Tekton Chains didn't sign, such as one pushed around the pipeline. `make policy-test`: 12 cases |
 
 ## GitOps
 
@@ -190,7 +191,9 @@ Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
   - `backend-api` built, scanned and pushed in 362 s by a rootless BuildKit step; every container ran under the `restricted` rules, with the one BuildKit exception;
   - a rebuild of the same commit was refused as immutable, and an image with 98 fixable findings was stopped at the scan with nothing pushed;
   - a vulnerable image pushed around the pipeline with the robot's credentials could not be pulled;
-  - Harbor's first "High" policy would have blocked every image (53 unfixed Highs), so Harbor now blocks Critical and the pipeline blocks fixable High
+  - Harbor's first "High" policy would have blocked every image (53 unfixed Highs), so Harbor now blocks Critical and the pipeline blocks fixable High;
+  - Harbor over TLS from a lab CA, and nodes pull from it with verification on;
+  - Tekton Chains v0.30.0 signs each image and attaches SLSA v1 provenance, both verified with cosign; Kyverno admits a Harbor image in `platform-dev` only with that signature, and an image pushed but never signed is refused (`tests/policy-tests.sh` 12/12). Kyverno 1.20.0 can't yet check the provenance (upstream bug kyverno/kyverno#19081), and that gap is written down
 - with the built-in `edit` role, a user minted a token for `eso-vault` and read the dev secret from Vault, logged as `eso-vault`; with the `platform-developer` Role the same attempt is refused, and `tests/rbac-tests.sh` passes 14/14
 - release `v0.1.3`, checked from a laptop with no registry login:
   - both images signed by `charts.yml@refs/tags/v0.1.3` (keyless, public Rekor log)
