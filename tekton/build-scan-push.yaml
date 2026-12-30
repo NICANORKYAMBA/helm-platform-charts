@@ -1,0 +1,112 @@
+# Build an image from a git revision, scan it, and push it to Harbor only if the scan passes
+# (docs/16). One pod, four steps, sharing an emptyDir:
+#   clone  ->  build (rootless BuildKit, to a tarball)  ->  scan (Trivy)  ->  push (crane)
+# Nothing reaches the registry before the scan passes. Harbor scans again on push and refuses
+# pulls if a High or Critical finding appears later.
+#
+# Every step runs non-root with Pod Security "restricted" settings, except the BuildKit step,
+# which gets exactly the exception in policies/ci-pod-security.yaml. Step images are pinned by
+# digest; the BuildKit digest must match the policy's.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-scan-push
+spec:
+  params:
+    - name: url
+      description: git repository to clone (https)
+    - name: revision
+      description: branch, tag or commit
+      default: main
+    - name: context
+      description: directory with the Dockerfile, relative to the repository root
+    - name: image
+      description: repository to push to, without a tag (harbor.harbor.svc.cluster.local/platform/<name>)
+  results:
+    - name: IMAGE_URL
+      description: the pushed image, tagged with the short commit
+    - name: IMAGE_DIGEST
+      description: its digest (sha256:...)
+    - name: COMMIT
+      description: the commit that was built
+  workspaces:
+    - name: work
+      description: scratch space for the source, the image tarball and the Trivy cache
+  volumes:
+    - name: harbor-push
+      secret:
+        secretName: harbor-push
+        items: [{key: .dockerconfigjson, path: config.json}]
+    - name: buildkit-state
+      emptyDir: {}
+  steps:
+    - name: clone
+      image: docker.io/alpine/git:v2.56.1@sha256:6b1d697616ee661cada7b2eb3e46202087ccb6aa14cdee2b316b3cf0f2930d06
+      env: [{name: HOME, value: $(workspaces.work.path)/home}]
+      securityContext: &restricted
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      script: |
+        #!/bin/sh
+        set -eu
+        mkdir -p "$HOME" && cd "$(workspaces.work.path)"
+        git init -q src && cd src
+        git remote add origin "$(params.url)"
+        git fetch -q --depth 1 origin "$(params.revision)"
+        git checkout -q FETCH_HEAD
+        commit=$(git rev-parse HEAD)
+        printf '%s' "$commit" > "$(results.COMMIT.path)"
+        echo "built from $(params.url) at $commit"
+    - name: build
+      image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+      env:
+        - {name: BUILDKITD_FLAGS, value: --oci-worker-no-process-sandbox}
+        - {name: HOME, value: /home/user}
+      securityContext:            # the policy's exception: seccomp Unconfined, default capabilities
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: Unconfined}
+      volumeMounts: [{name: buildkit-state, mountPath: /home/user/.local/share/buildkit}]
+      script: |
+        #!/bin/sh
+        set -eu
+        src=$(workspaces.work.path)/src
+        commit=$(cat "$(results.COMMIT.path)")
+        mkdir -p "$(workspaces.work.path)/out"
+        buildctl-daemonless.sh build \
+          --frontend dockerfile.v0 \
+          --local context="$src/$(params.context)" --local dockerfile="$src/$(params.context)" \
+          --opt label:org.opencontainers.image.source="$(params.url)" \
+          --opt label:org.opencontainers.image.revision="$commit" \
+          --output type=docker,name="$(params.image):$(echo "$commit" | cut -c1-12)",dest="$(workspaces.work.path)/out/image.tar"
+    - name: scan
+      image: docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+      env: [{name: HOME, value: $(workspaces.work.path)/home}]
+      securityContext: *restricted
+      script: |
+        #!/bin/sh
+        set -eu
+        # same gate as GitHub CI: fixable High and Critical vulnerabilities, and secrets
+        trivy image --input "$(workspaces.work.path)/out/image.tar" \
+          --cache-dir "$(workspaces.work.path)/trivy-cache" \
+          --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+    - name: push
+      image: gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b
+      env: [{name: DOCKER_CONFIG, value: /docker-config}]
+      securityContext: *restricted
+      volumeMounts: [{name: harbor-push, mountPath: /docker-config, readOnly: true}]
+      script: |
+        #!/busybox/sh
+        set -eu
+        tag=$(cut -c1-12 "$(results.COMMIT.path)")
+        ref="$(params.image):$tag"
+        # Harbor serves plain HTTP inside the lab cluster (docs/16)
+        out=$(crane push --insecure "$(workspaces.work.path)/out/image.tar" "$ref")
+        printf '%s' "$ref" > "$(results.IMAGE_URL.path)"
+        printf '%s' "${out##*@}" > "$(results.IMAGE_DIGEST.path)"
+        echo "pushed $out"

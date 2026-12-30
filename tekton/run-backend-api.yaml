@@ -1,0 +1,25 @@
+# Start a build: kubectl create -f tekton/run-backend-api.yaml (create, not apply: generateName)
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: backend-api-
+  namespace: platform-ci
+spec:
+  pipelineRef: {name: build-image}
+  params:
+    - {name: url, value: https://github.com/NICANORKYAMBA/helm-platform-charts}
+    - {name: revision, value: main}
+    - {name: context, value: apps/backend-api}
+    - {name: image, value: harbor.harbor.svc.cluster.local/platform/backend-api}
+  workspaces:
+    - name: work
+      emptyDir: {}
+  taskRunTemplate:
+    serviceAccountName: pipeline
+    podTemplate:
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+  timeouts:
+    pipeline: 20m

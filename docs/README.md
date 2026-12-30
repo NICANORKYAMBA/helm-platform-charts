@@ -19,6 +19,7 @@ This guide teaches everything in the repository, from Helm basics to deploying p
 | 13 | [Supply chain security](13-supply-chain-security.md) | scan, SBOM, sign, attest and verify images and charts, and secure the pipeline itself |
 | 14 | [Policy as code](14-policy-as-code.md) | make the cluster admit only images signed by the release workflow (Kyverno), and only restricted pods (Pod Security) |
 | 15 | [Secrets from Vault](15-secrets-with-vault.md) | Vault stores the secrets, External Secrets copies them into Kubernetes, and each layer reaches only what it must; rotation and audit |
+| 16 | [Pipelines in the cluster: Tekton and Harbor](16-pipelines-and-registry.md) | build, scan and push images inside the cluster without privileged pods; a private registry that scans, blocks and keeps tags immutable; the findings from testing it |
 
 ## Before you start
 

@@ -81,11 +81,10 @@ An AppProject: allowed source repositories, allowed destination namespaces, no c
 
 ## Gaps to be honest about
 
-- **Tekton**: not used. CI here is GitHub Actions; the same steps (test, build, scan, publish) map to Tekton Tasks in a Pipeline.
-- **Harbor**: not run. GHCR plays its part; the Helm side is identical (`helm push ... oci://harbor...`). Know robot accounts, Trivy scanning, tag immutability and replication (chapter 8).
+- **Tekton and Harbor**: run here on the lab cluster (chapter 16), not in production. The production CI was GitHub Actions and the registries were GHCR and ECR. You can explain the rootless build, the CI pod policy, Harbor's robot accounts, scan-on-push, pull blocking and immutability from having tested them. Replication and Harbor at scale you know only from the docs.
 - **HashiCorp Vault**: run here on the lab cluster with External Secrets Operator (chapter 15), not in production. Secrets in production work came from AWS Secrets Manager through the Secrets Store CSI Driver. Be clear about which is which.
 
-Supply chain questions (scanning, SBOMs, signing, provenance, tags vs digests) are in [chapter 13](13-supply-chain-security.md#interview-questions). Admission policy questions (Kyverno, Pod Security, fail closed, rollout) are in [chapter 14](14-policy-as-code.md#interview-questions). Secrets questions (Vault, ESO, rotation, audit) are in [chapter 15](15-secrets-with-vault.md#interview-questions).
+Supply chain questions (scanning, SBOMs, signing, provenance, tags vs digests) are in [chapter 13](13-supply-chain-security.md#interview-questions). Admission policy questions (Kyverno, Pod Security, fail closed, rollout) are in [chapter 14](14-policy-as-code.md#interview-questions). Secrets questions (Vault, ESO, rotation, audit) are in [chapter 15](15-secrets-with-vault.md#interview-questions). In-cluster pipeline and registry questions (rootless builds, Harbor policies, immutability, bypasses) are in [chapter 16](16-pipelines-and-registry.md#interview-questions).
 
 ## Practise out loud
 

@@ -1,0 +1,30 @@
+# The pipeline a service's PipelineRun starts (docs/16). One task today; chart tests and signing
+# attach here as more tasks.
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: build-image
+spec:
+  params:
+    - name: url
+    - name: revision
+      default: main
+    - name: context
+    - name: image
+  workspaces:
+    - name: work
+  results:
+    - name: IMAGE_URL
+      value: $(tasks.build-scan-push.results.IMAGE_URL)
+    - name: IMAGE_DIGEST
+      value: $(tasks.build-scan-push.results.IMAGE_DIGEST)
+  tasks:
+    - name: build-scan-push
+      taskRef: {name: build-scan-push}
+      params:
+        - {name: url, value: $(params.url)}
+        - {name: revision, value: $(params.revision)}
+        - {name: context, value: $(params.context)}
+        - {name: image, value: $(params.image)}
+      workspaces:
+        - {name: work, workspace: work}

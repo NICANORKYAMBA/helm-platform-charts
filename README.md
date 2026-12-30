@@ -19,10 +19,14 @@ schema/
   service-values.schema.json   the one values contract every service chart copies
 environments/
   dev.yaml, prod.yaml           per-environment overrides for the umbrella chart
-gitops/                         Argo CD AppProject, OCI repository and ApplicationSet
+gitops/                         Argo CD AppProject, OCI repository and ApplicationSet; platform-owned
+                                namespaces, SecretStores, team access and CI ServiceAccount
 scripts/publish-charts.sh       package all charts in dependency order and push to an OCI registry
 apps/                           the two sample services and their Dockerfiles
 tests/run-tests.sh              lint, render and guardrail tests
+tekton/                         in-cluster pipeline: build, scan, push to Harbor (docs/16)
+cluster/                        installs for Vault, ESO, Tekton and Harbor on the lab cluster
+policies/                       Kyverno policies (signed images; CI pod security)
 docs/                           the learning guide, and the solution to its exercise
 Makefile                        shortcuts: make help
 .github/workflows/charts.yml    CI: tests, kubeconform, kind install with helm test,
@@ -122,6 +126,16 @@ backend-api:
     key: platform/dev/backend-api     # API_KEY and DB_PASSWORD become environment variables
 ```
 
+## Pipelines in the cluster
+
+For teams that can't build on GitHub, the same build, scan and push runs inside the cluster: a Tekton pipeline in `platform-ci` builds with rootless BuildKit, refuses fixable High and Critical findings, and pushes to a private Harbor. See [chapter 16](docs/16-pipelines-and-registry.md).
+
+| Layer | Refuses |
+|---|---|
+| Tekton Task [`build-scan-push`](tekton/build-scan-push.yaml) | pushing an image with fixable High or Critical findings: it's scanned as a tarball, before it reaches the registry |
+| Kyverno [`ci-pod-security`](policies/ci-pod-security.yaml) | anything below Pod Security `restricted` in `platform-ci`. The single exception is the pinned rootless BuildKit image's seccomp profile. `make ci-policy-test`: 13 cases |
+| Harbor project `platform` ([`cluster/harbor/configure.sh`](cluster/harbor/configure.sh)) | pulls of images with any Critical finding, overwriting or deleting a tag, and pushes outside `platform` by the pipeline's robot |
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -172,6 +186,11 @@ Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
 - dev promoted by GitOps to chart `0.1.3` and the signed GHCR images; Argo CD Synced and Healthy, and every pod's `imageID` matches the signed digest
 - Kyverno v1.20.0 enforcing in `platform-dev`, Pod Security `restricted`: `tests/policy-tests.sh` 7/7 there, 0/7 in the unguarded sandbox (the tests can fail)
 - Vault 2.2.2 and External Secrets 3.0.0 on minikube: backend-api in dev gets `API_KEY` and `DB_PASSWORD` from Vault; another namespace copying the store gets `403 namespace not authorized`, a prod path gets `403 permission denied`; the audit log holds 0 plaintext secret values; a rotation reaches the Secret at once and the pods after a restart
+- Tekton v1.20.0 (release checksum and 8 image signatures verified before install) and Harbor 2.16.0 on minikube:
+  - `backend-api` built, scanned and pushed in 362 s by a rootless BuildKit step; every container ran under the `restricted` rules, with the one BuildKit exception;
+  - a rebuild of the same commit was refused as immutable, and an image with 98 fixable findings was stopped at the scan with nothing pushed;
+  - a vulnerable image pushed around the pipeline with the robot's credentials could not be pulled;
+  - Harbor's first "High" policy would have blocked every image (53 unfixed Highs), so Harbor now blocks Critical and the pipeline blocks fixable High
 - with the built-in `edit` role, a user minted a token for `eso-vault` and read the dev secret from Vault, logged as `eso-vault`; with the `platform-developer` Role the same attempt is refused, and `tests/rbac-tests.sh` passes 14/14
 - release `v0.1.3`, checked from a laptop with no registry login:
   - both images signed by `charts.yml@refs/tags/v0.1.3` (keyless, public Rekor log)

@@ -1,0 +1,65 @@
+# Harbor 2.16.0 (chart 1.20.0) for the lab cluster (docs/16). Install with cluster/harbor/install.sh,
+# which checks the chart's checksum and creates the passwords outside git.
+#
+# Neither the chart nor the images are signed by the Harbor project (no cosign signatures, no
+# Helm provenance file), so they are pinned: the chart by SHA-256 in install.sh, every image by
+# digest below. Their scan results are a recorded risk acceptance (docs/16).
+expose:
+  type: clusterIP
+  tls:
+    enabled: false          # lab only: plain HTTP inside the cluster (docs/16, what this doesn't cover)
+  clusterIP:
+    name: harbor
+externalURL: http://harbor.harbor.svc.cluster.local
+
+existingSecretAdminPassword: harbor-admin
+existingSecretAdminPasswordKey: HARBOR_ADMIN_PASSWORD
+existingSecretSecretKey: harbor-secret-key   # key "secretKey": encrypts robot and replication credentials
+# database.internal.password has no existingSecret option; install.sh passes it from ~/.harbor-lab
+
+persistence:
+  enabled: true
+  resourcePolicy: keep
+  persistentVolumeClaim:
+    registry: { storageClass: local-path, size: 10Gi }
+    jobservice: { jobLog: { storageClass: local-path, size: 1Gi } }
+    database: { storageClass: local-path, size: 2Gi }
+    redis: { storageClass: local-path, size: 1Gi }
+    trivy: { storageClass: local-path, size: 5Gi }
+
+metrics: { enabled: false }
+trace: { enabled: false }
+
+nginx:
+  image: { repository: docker.io/goharbor/nginx-photon, tag: "v2.16.0@sha256:fab6398dc28d952572f3dcc3feceec69a7e6c9d8282bee8a0f27302d7127d289" }
+  resources: { requests: { cpu: 10m, memory: 32Mi } }
+portal:
+  image: { repository: docker.io/goharbor/harbor-portal, tag: "v2.16.0@sha256:58f6b3f0e2a1ba17c1305e76a817421647fba10671030b8b5aa1cf7819d5eecd" }
+  resources: { requests: { cpu: 10m, memory: 32Mi } }
+core:
+  image: { repository: docker.io/goharbor/harbor-core, tag: "v2.16.0@sha256:0cf4b2269955cb88b0617518573426383705cc9ed54af2801a0a26afc95a3a71" }
+  resources: { requests: { cpu: 50m, memory: 128Mi } }
+jobservice:
+  image: { repository: docker.io/goharbor/harbor-jobservice, tag: "v2.16.0@sha256:72f2ea2daf9f4279be54775090d2dcb6834e111ac635df8f6a88d13536785f60" }
+  resources: { requests: { cpu: 20m, memory: 64Mi } }
+registry:
+  registry:
+    image: { repository: docker.io/goharbor/registry-photon, tag: "v2.16.0@sha256:e345b0283d520a567c2fdaf91497d8928e0453f2880c14541e13330e6ba16c9a" }
+    resources: { requests: { cpu: 20m, memory: 64Mi } }
+  controller:
+    image: { repository: docker.io/goharbor/harbor-registryctl, tag: "v2.16.0@sha256:6763c946ced0434b3c98f051003a25ed38724c8187a46a3917e1ded6826d3c12" }
+    resources: { requests: { cpu: 10m, memory: 32Mi } }
+trivy:
+  enabled: true
+  image: { repository: docker.io/goharbor/trivy-adapter-photon, tag: "v2.16.0@sha256:b074ef1da4e69bb1d5bb489db36dabea96c57fdac71e689078e9589847f869ae" }
+  resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { cpu: "1", memory: 1Gi } }
+database:
+  type: internal
+  internal:
+    image: { repository: docker.io/goharbor/harbor-db, tag: "v2.16.0@sha256:051b774efcad4e169f6c225906a592756d30f32e01dc0ced34e03df186162e6b" }
+    resources: { requests: { cpu: 50m, memory: 128Mi } }
+redis:
+  type: internal
+  internal:
+    image: { repository: docker.io/goharbor/valkey-photon, tag: "v2.16.0@sha256:33fcd8ecfc10d44c9037f4398adf9f79cee22c6053f03e71abac227037f2f4a5" }
+    resources: { requests: { cpu: 10m, memory: 32Mi } }

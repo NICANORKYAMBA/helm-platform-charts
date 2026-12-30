@@ -1,0 +1,8 @@
+# What runs pipelines in platform-ci (docs/16). Platform-owned, like namespaces.yaml.
+# The pipeline needs no Kubernetes API access, so its ServiceAccount token isn't mounted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pipeline
+  namespace: platform-ci
+automountServiceAccountToken: false
