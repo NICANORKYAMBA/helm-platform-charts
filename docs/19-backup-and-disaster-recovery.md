@@ -278,6 +278,8 @@ What each step means:
 
 **Cleanup.** When m02 returned, the ReplicaSet replacements on the survivor were still pulling. Deleting them let the scheduler place them on m02, where the images were cached. Pods stuck `Terminating` that had **never started a container** were force-deleted: no process existed, so there was no risk of two copies. Alertmanager's old pod had run its init container (completed, main containers never started), so I checked that before deleting it. The script now does this check automatically.
 
+**Relieving the survivor.** Restarting kube-apiserver (stopping its static pod's container; it was back in 7 s) cut memory pressure from 24% to 8%, though the API server came back at 1.55 GiB. Moving the app pods back to m02 helped too, but the way I did it caused a short outage (finding 21).
+
 **Vault came back sealed**, as every restart does with manual unsealing. Unsealed with the key from `~/.vault-lab/init.json`, then ESO re-synced. Until a person does this, every secret sync fails (finding 20).
 
 **The ledger's data survived the power loss.** It resumed at record 218, and the chain check passed over all 1,298 records. Each line is fsync'd, so a hard kill lost nothing that had been acknowledged.
@@ -310,6 +312,7 @@ For planned maintenance, `kubectl drain` evicts pods through the eviction API, w
 | 18 | `docker start` of a minikube node loses `control-plane.minikube.internal` from `/etc/hosts`; the kubelet can't register. | Lab-specific. The drill script restores the entries. |
 | 19 | `kubectl drain --dry-run=server` checks each eviction separately, so it can't show a PDB blocking the second replica. | Documented. |
 | 20 | Every Vault restart needs a person with the unseal key; until then, secret syncs fail. | Known since chapter 15. Production: auto-unseal with a cloud KMS. |
+| 21 | **The failback itself caused a short outage.** To move app pods back to m02 I deleted them with `kubectl delete`, waiting on `kubectl wait -l <app>` between deletes. That wait matched the *other* old replica, which was already Ready, so it returned at once: both backend-api replicas in `platform-dev` were deleted within 3 s. `kubectl delete` doesn't go through the eviction API, so the PDB never had a say. | Runbook D, step 6: rebalance with the eviction API (`kubectl drain` on the crowded node, or evicting pods one by one), which respects PDBs, and wait for the **new** pod by name. |
 
 ## RTO and RPO
 
@@ -361,7 +364,7 @@ Last resort: it rolls **every** object back to the snapshot's time.
 3. **Only if confirmed off**: `kubectl taint node <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute`. StatefulSet pods are released; those with node-local volumes stay Pending until the node returns.
 4. Bring the node back (lab: `docker start`, then check `/etc/hosts`, finding 18). Remove the taint: `kubectl taint node <node> node.kubernetes.io/out-of-service-`.
 5. Unseal Vault (chapter 15); force an ESO sync; re-run `cluster/harbor/trust-nodes.sh` if the node was rebuilt rather than restarted.
-6. Clean up: pods still Terminating that never started a container can be force-deleted. Check `kubectl get applications -n argocd` is Synced/Healthy. Rebalance replicas that all ended up on one node.
+6. Clean up: pods still Terminating that never started a container can be force-deleted. Check `kubectl get applications -n argocd` is Synced/Healthy. Rebalance replicas that all ended up on one node **through the eviction API**, so PDBs apply: `kubectl drain <crowded-node> --ignore-daemonsets --delete-emptydir-data`, then `kubectl uncordon`. Don't use `kubectl delete pod` for this (finding 21).
 
 ## 7. What this doesn't cover yet
 
