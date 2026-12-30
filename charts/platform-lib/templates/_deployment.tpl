@@ -49,9 +49,14 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- if .Values.topologySpread.enabled }}
       topologySpreadConstraints:
+        {{- /* Replicas on different nodes, enforced (docs/19, finding 13). nodeTaintsPolicy Honor leaves
+        tainted nodes (cordoned, unreachable, out-of-service) out of the count, so a dead node doesn't
+        keep the replacement Pending. matchLabelKeys spreads each rollout's new pods on their own. */}}
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: {{ .Values.topologySpread.whenUnsatisfiable | default "DoNotSchedule" }}
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: [pod-template-hash]
           labelSelector:
             matchLabels:
               {{- include "platform-lib.selectorLabels" . | nindent 14 }}

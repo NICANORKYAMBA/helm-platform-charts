@@ -34,7 +34,7 @@ Every service chart has exactly the same keys, defined once in `schema/service-v
 | `pdb.enabled`, `.minAvailable` | disruption budget | on, `1` |
 | `networkPolicy.enabled`, `.allowNamespaces` | who may connect | on, same namespace only |
 | `ingress.*` | TLS-only ingress | off |
-| `topologySpread.enabled` | spread pods across nodes | on |
+| `topologySpread.enabled`, `.whenUnsatisfiable` | spread pods across nodes; `DoNotSchedule` enforces it, `ScheduleAnyway` only prefers it | on, `DoNotSchedule` |
 | `podAnnotations`, `nodeSelector`, `tolerations` | scheduling and metadata | empty |
 | `tests.path`, `.expect` | what `helm test` checks | `/health`, `healthy` |
 

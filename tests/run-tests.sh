@@ -62,6 +62,12 @@ one=$(helm template t charts/backend-api --set replicaCount=1)
 ! grep -q '^kind: PodDisruptionBudget' <<<"$one" && ok "no PodDisruptionBudget for a single replica" || bad "PDB rendered for one replica"
 a=$(helm template t charts/backend-api | grep checksum/config); b=$(helm template t charts/backend-api --set config.APP_ENV=staging | grep checksum/config)
 [ "$a" != "$b" ] && ok "config change rolls pods (checksum annotation)" || bad "checksum unchanged after config change"
+spread=$(helm template t charts/backend-api | sed -n '/topologySpreadConstraints:/,/labelSelector:/p')
+grep -q 'whenUnsatisfiable: DoNotSchedule' <<<"$spread" && grep -q 'nodeTaintsPolicy: Honor' <<<"$spread" \
+  && grep -q 'matchLabelKeys: \[pod-template-hash\]' <<<"$spread" \
+  && ok "replicas kept on different nodes; tainted nodes don't count (docs/19)" || bad "spread is not enforced: $spread"
+helm template t charts/node-api --set topologySpread.whenUnsatisfiable=ScheduleAnyway | grep -q 'whenUnsatisfiable: ScheduleAnyway' \
+  && ok "spread can be relaxed to ScheduleAnyway" || bad "ScheduleAnyway override ignored"
 
 echo "== Template controls reject bad values"
 expect_reject "floating tag 'latest'"            "/image/tag': 'not' failed"                        backend-api --set image.tag=latest
@@ -75,6 +81,7 @@ expect_reject "missing memory limit"             "missing property 'memory'"    
 expect_reject "secret in plain config"           "invalid propertyName 'DB_PASSWORD'"                backend-api --set config.DB_PASSWORD=hunter2
 expect_reject "ingress without TLS"              "ingress.tls.secretName"     backend-api --set ingress.enabled=true --set ingress.host=a.example.com
 expect_reject "typo in a values key"             "additional properties 'replicaCnt' not allowed"                 node-api   --set replicaCnt=3
+expect_reject "unknown spread mode"              "/topologySpread/whenUnsatisfiable"               backend-api --set topologySpread.whenUnsatisfiable=Sometimes
 expect_reject "probe path without leading slash" "does not match pattern '^/'"                       node-api   --set probes.liveness.path=health
 expect_reject "autoscaling min above max"        "minReplicas cannot exceed maxReplicas"                backend-api --set autoscaling.enabled=true --set autoscaling.minReplicas=6 --set autoscaling.maxReplicas=3
 expect_reject "unknown environment name"         "/global/environment"                platform   --set global.environment=qa
