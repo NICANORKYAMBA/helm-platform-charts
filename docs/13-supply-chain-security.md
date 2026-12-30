@@ -228,9 +228,15 @@ None of the tests reproduced the denial: not the image format, the package name,
 - Change one variable at a time, and write down the theories that turned out wrong. The first explanation in the `v0.1.2` commit message was one of them.
 - The fail-closed rules from 6.1 did their job. Neither failed run left an unsigned image behind.
 
-The next release attempt is `v0.1.3`, with the charts bumped to 0.1.3.
+### 6.3 `v0.1.3`: the same denial, then a clean retry
 
-### 6.3 Cleaning up by hand
+The `v0.1.3` run published `node-api`, but `backend-api` was denied at the same manifest step. The two pushes were 10 seconds apart and didn't overlap, so this was not a race between the jobs. Over three releases the denial hit a different app each time, which points to an intermittent problem on GHCR's side, not in this repository.
+
+Only the failed job was re-run, against the same tag. The publish job is safe to repeat: `node-api` was already signed by this workflow, so the job verified it and skipped it, and `backend-api` was built, pushed, signed and attested. Every job then passed, including the consumer check.
+
+The fix is a retry in the workflow. `docker push` now tries up to three times, waiting 20 s and then 40 s. A retry is safe because it pushes the same local image to the same digest. It is **not** a way around a real permission problem: a push that fails three times still fails the job.
+
+### 6.4 Cleaning up by hand
 
 The workflow token is not allowed to delete packages. That is deliberate: a compromised pipeline should not be able to erase evidence. Some things therefore have to be removed by hand, in GitHub → Packages → package settings:
 

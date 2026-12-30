@@ -138,6 +138,11 @@ Supply chain, 30 December 2026 (Trivy 0.76.2, Cosign 3.1.1):
 - the image gate fails the original node-api and passes both hardened images; a fake GitHub token baked into a layer fails as CRITICAL
 - rendered dev and prod manifests: 0 HIGH or CRITICAL misconfigurations
 - local signing test: a backdoored image pushed under the same tag has no valid signature; a different key is rejected; the SBOM attestation verifies
+- release `v0.1.3`, checked from a laptop with no registry login:
+  - both images signed by `charts.yml@refs/tags/v0.1.3` (keyless, public Rekor log)
+  - CycloneDX SBOM attestations verify: backend-api 97 components, node-api 21
+  - SLSA provenance verifies with `gh attestation verify`
+  - charts `backend-api`, `node-api` and `platform` 0.1.3 signed and verified
 - publishing from a clean checkout skips versions already in the registry, and the umbrella pulled back from the registry renders identically to the local chart
 
 CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
