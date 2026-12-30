@@ -1,0 +1,112 @@
+# Harbor database dumps, every 6 hours, to the off-cluster store (docs/19, section 4.3).
+#
+# Why not Velero: Harbor's volumes are local-path (hostPath), which Velero's file-system backup
+# skips, and a file copy of a running PostgreSQL isn't consistent anyway. pg_dump is: it reads one
+# snapshot of the database inside a transaction, while Harbor keeps running.
+#
+#   dump    pg_dump of database "registry" in custom format (-Fc), with Harbor's own client
+#           (the harbor-db image, so client and server versions match), then pg_restore --list,
+#           which reads the whole archive's table of contents: a truncated dump fails here
+#   upload  encrypt to the public key in ConfigMap harbor-db-backup-key (gpg; the private key stays
+#           in ~/.dr-lab/gnupg, off the cluster), delete the plaintext, upload with a SHA-256
+#
+# The dump holds Harbor's users, password hashes, projects, robot accounts and the artifact index.
+# The images themselves are in the registry volume (10 Gi), which this doesn't cover: they can be
+# pushed again from CI, or replicated to a second registry (docs/19, section 7).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: harbor-db-backup, namespace: harbor}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: harbor-db-backup, namespace: harbor}
+spec:
+  schedule: "27 */6 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: harbor-db-backup}
+        spec:
+          serviceAccountName: harbor-db-backup
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999          # postgres in the harbor-db image
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+            - name: dump
+              image: docker.io/goharbor/harbor-db:v2.16.0@sha256:051b774efcad4e169f6c225906a592756d30f32e01dc0ced34e03df186162e6b
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  pg_dump -h harbor-database -U postgres -d registry -Fc -f /work/registry.dump
+                  pg_restore --list /work/registry.dump > /work/toc.txt
+                  echo "dump: $(wc -c < /work/registry.dump) bytes, $(grep -c 'TABLE DATA' /work/toc.txt) tables with data"
+              env:
+                - name: PGPASSWORD
+                  valueFrom: {secretKeyRef: {name: harbor-database, key: POSTGRES_PASSWORD}}
+                - {name: PGCONNECT_TIMEOUT, value: "10"}
+              resources:
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts: [{name: work, mountPath: /work}]
+          containers:
+            - name: upload
+              image: amazon/aws-cli:2.44.10@sha256:6666d51cf623c206e4539b35bcedffa80114c2440a0322bf268921e7565b8ec9
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  ts=$(date -u +%Y%m%dT%H%M%SZ)
+                  export GNUPGHOME=/work/gnupg; mkdir -m 700 "$GNUPGHOME"
+                  # this image's gpg is a minimal build: no gpg-agent (the import works but exits 2, so
+                  # check the key is there instead), no trust database (no trust flags exist; it
+                  # encrypts to the imported key), no compression (-Fc dumps are compressed already)
+                  gpg --batch --quiet --import /keys/harbor-backup.pub.asc 2>/dev/null || true
+                  gpg --batch --list-keys "$RECIPIENT" >/dev/null 2>&1 || { echo "backup key $RECIPIENT not imported"; exit 1; }
+                  gpg --batch --quiet --compress-algo none --recipient "$RECIPIENT" \
+                    --output /work/registry.dump.gpg --encrypt /work/registry.dump 2>/dev/null
+                  rm -f /work/registry.dump
+                  cd /work && sha256sum registry.dump.gpg > registry.dump.gpg.sha256
+                  for f in registry.dump.gpg registry.dump.gpg.sha256; do
+                    aws s3 cp --only-show-errors "/work/$f" "s3://harbor-backups/minikube/$ts/$f"
+                  done
+                  echo "uploaded s3://harbor-backups/minikube/$ts/ ($(wc -c < /work/registry.dump.gpg) bytes, encrypted)"
+              env:
+                - {name: AWS_ENDPOINT_URL, value: "http://192.168.49.1:8333"}
+                - {name: AWS_DEFAULT_REGION, value: us-east-1}
+                - {name: HOME, value: /work}
+                - {name: RECIPIENT, value: 991A98204A528EDE05672CBA75A6A699A086A040}   # harbor-backup key's fingerprint
+              envFrom: [{secretRef: {name: harbor-db-backup-s3}}]
+              resources:
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {memory: 256Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: work, mountPath: /work}
+                - {name: keys, mountPath: /keys, readOnly: true}
+          volumes:
+            - name: work
+              emptyDir: {sizeLimit: 1Gi}
+            - name: keys
+              configMap: {name: harbor-db-backup-key}

@@ -67,7 +67,7 @@ jobs:
           # the backup jobs and the DR drill subject (docs/19). The etcd job's MEDIUM findings (root,
           # hostPath, kube-system) are accepted there: the etcd client certs are root-only node files.
           mkdir -p dr
-          cp cluster/dr/etcd-backup.yaml cluster/dr/vault-backup.yaml tests/fixtures/dr-ledger.yaml dr/
+          cp cluster/dr/etcd-backup.yaml cluster/dr/vault-backup.yaml cluster/dr/harbor-db-backup.yaml tests/fixtures/dr-ledger.yaml dr/
           docker run --rm -v "$PWD/dr:/src:ro" "$TRIVY_IMAGE" config --exit-code 1 --severity HIGH,CRITICAL /src
 
   images:

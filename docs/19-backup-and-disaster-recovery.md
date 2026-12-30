@@ -9,6 +9,7 @@ There are four kinds of loss, and each needs its own answer:
 | The cluster's state (etcd) | control plane disk dies, bad upgrade | encrypted etcd snapshot | `tests/etcd-restore-test.sh` |
 | A namespace and its data | `kubectl delete ns`, a bad Helm hook, ransomware | Velero backup with volume data | `tests/velero-drill.sh` |
 | The secrets (Vault) | Vault's volume lost or corrupted | Vault raft snapshot + the original unseal key | `tests/vault-restore-test.sh` |
+| Harbor's database | volume lost, bad upgrade | encrypted `pg_dump` | `tests/harbor-restore-test.sh` |
 | A node | power loss, kernel panic | Kubernetes rescheduling, and you | `tests/node-failure-drill.sh` |
 
 The rule behind every section: **a backup you haven't restored is a hope, not a backup.** Each one here is restored by a script, and every script can fail. Two of them did, the first time, and that's how findings 7 and 8 were found.
@@ -236,6 +237,29 @@ The secret comparison prints a SHA-256 prefix, never the value. The value in the
 
 Also noticed: namespace `vault` has **no Pod Security label** (finding 12). Every other platform namespace has one. Follow-up for chapter 20.
 
+### 4.3 Harbor's database
+
+Finding 8 left Harbor unprotected: all five of its volumes are local-path. The images can be pushed again from CI. The **database** can't be rebuilt: users, password hashes, projects, robot accounts, retention and immutability rules, and the index of which artifact is which. So it gets the same treatment as Vault: an application-native, consistent dump.
+
+[cluster/dr/harbor-db-backup.yaml](../cluster/dr/harbor-db-backup.yaml), CronJob `harbor-db-backup` in `harbor`, every 6 hours at :27:
+
+1. **dump** (the `harbor-db` image by digest, so `pg_dump` matches the server's PostgreSQL 18.6): `pg_dump -Fc` of database `registry` over the network, with Harbor's own database password from its Secret. `pg_dump` reads one transaction snapshot, so the dump is consistent while Harbor keeps running. Then `pg_restore --list` reads the archive's whole table of contents, so a truncated dump fails the Job here. Result: 276,744 bytes, 49 tables with data.
+2. **upload** (aws-cli): encrypt with **gpg** to a public key (ConfigMap `harbor-db-backup-key`; the private key is in `~/.dr-lab/gnupg`, never in the cluster), delete the plaintext, upload with a `.sha256` to bucket `harbor-backups`, using key `harbor-backup`, which is AccessDenied on every other bucket (checked).
+
+Why gpg rather than age, as for etcd: the aws-cli image already has gpg, so no hostPath and no extra binary on a node. But it's a **minimal build** (finding 23): no gpg-agent, so an import that works still exits 2; no trust database, so the usual `--trust-model always` is "invalid option"; and no compression. The job imports, then checks the key is really there, and encrypts without any trust flag.
+
+[tests/harbor-restore-test.sh](../tests/harbor-restore-test.sh) (`make harbor-restore-test`):
+
+```text
+download the newest dump (admin key) → check sha256 → decrypt on this machine
+→ throwaway PostgreSQL pod (harbor-db image, already on the nodes) in a temporary restricted namespace
+→ pg_restore --exit-on-error → compare row counts and project names with the live database
+```
+
+Result: **11/11 in 13 s**. project 3, harbor_user 2, repository 3, artifact 26, robot 3, quota 3 rows, all the same as live; projects `library, platform, platform-signatures`; schema version 190. The throwaway runs in the cluster rather than in docker on the host, because its image is already cached on the nodes and the link is slow. The plaintext dump only exists in a mode-700 temp directory and in that pod, which is deleted afterwards.
+
+Also noticed (finding 22): namespace `harbor` has **no Pod Security label and no NetworkPolicy**. Any pod in the cluster can reach Harbor's database on 5432; only the password stops it. Follow-up for chapter 20.
+
 ## 5. Node failure
 
 The last loss isn't data: it's a machine. [tests/node-failure-drill.sh](../tests/node-failure-drill.sh) (`make node-failure-drill`, disruptive) runs `docker kill` on the worker node `minikube-m02`, which is the same as pulling its power cord: no graceful shutdown, no draining. It logs a line whenever something changes.
@@ -313,6 +337,8 @@ For planned maintenance, `kubectl drain` evicts pods through the eviction API, w
 | 19 | `kubectl drain --dry-run=server` checks each eviction separately, so it can't show a PDB blocking the second replica. | Documented. |
 | 20 | Every Vault restart needs a person with the unseal key; until then, secret syncs fail. | Known since chapter 15. Production: auto-unseal with a cloud KMS. |
 | 21 | **The failback itself caused a short outage.** To move app pods back to m02 I deleted them with `kubectl delete`, waiting on `kubectl wait -l <app>` between deletes. That wait matched the *other* old replica, which was already Ready, so it returned at once: both backend-api replicas in `platform-dev` were deleted within 3 s. `kubectl delete` doesn't go through the eviction API, so the PDB never had a say. | Runbook D, step 6: rebalance with the eviction API (`kubectl drain` on the crowded node, or evicting pods one by one), which respects PDBs, and wait for the **new** pod by name. |
+| 22 | Namespace `harbor` has no Pod Security label and no NetworkPolicy: any pod can reach the database on 5432. | Follow-up, chapter 20. |
+| 23 | The aws-cli image's gpg is a minimal build: no agent (import exits 2 although it worked), no trust options, no compression. | The job verifies the imported key instead of trusting the exit code, and uses no trust flag. Tested by decrypting on the host. |
 
 ## RTO and RPO
 
@@ -320,6 +346,7 @@ For planned maintenance, `kubectl drain` evicts pods through the eviction API, w
 |---|---|---|---|
 | A namespace (`drtest`) | up to 1 h (hourly schedule); 20 s in the drill | **65 s** (60 s of it the namespace deletion) | volume data on CSI only (finding 8) |
 | Cluster objects | up to 6 h | not measured | `cluster-resources`; git covers what Argo CD deploys |
+| Harbor's database | up to 6 h | **13 s** to a restored throwaway PostgreSQL | needs the offline gpg key; images are pushed again from CI |
 | Vault data | up to 6 h | **20 s** to a serving throwaway Vault | needs the original unseal key and peers.json |
 | etcd | up to 6 h | **6 s** to a readable throwaway etcd | replacing the live etcd: runbook C, not drilled |
 | Node (stateless service) | none | **~6 m 45 s** (45 s detection + 300 s toleration + rescheduling) | 0 s if replicas are on different nodes |
@@ -347,6 +374,13 @@ Runbook anchors: `#runbook-restore-namespace`, `#runbook-restore-vault`, `#runbo
 5. It's sealed. Unseal with the **original** key (finding 10). Wait for `sys/health` 200.
 6. Check a known secret's fingerprint against a consumer (the test compares SHA-256 prefixes). Re-sync ESO.
 
+### B2. Restore Harbor's database
+
+1. Get the newest dump and its `.sha256` from `harbor-backups`, check it, decrypt it on a trusted machine: `gpg --homedir ~/.dr-lab/gnupg --decrypt registry.dump.gpg > registry.dump`.
+2. Scale Harbor's core, jobservice and registryctl to 0, so nothing writes during the restore.
+3. Into the database pod: `pg_restore -U postgres -d registry --clean --if-exists --no-owner registry.dump` (or into a new database, then swap).
+4. Scale back up. Check the projects, users and robot accounts in the UI or API; artifacts whose layers are gone from the registry volume must be pushed again.
+
 ### C. Restore etcd (whole control plane)
 
 Last resort: it rolls **every** object back to the snapshot's time.
@@ -368,7 +402,7 @@ Last resort: it rolls **every** object back to the snapshot's time.
 
 ## 7. What this doesn't cover yet
 
-- **Harbor's database and registry.** local-path volumes, not backed up. Needs a `pg_dump` pre-backup hook and a CSI volume for the registry (or the registry on object storage).
+- **Harbor's registry storage** (the image layers, 10 Gi, local-path): not backed up. The database is (section 4.3). Images can be rebuilt and pushed by CI, but signatures and attestations made at the time would be new ones. Production: registry storage on object storage, or replication to a second registry.
 - **Immutable backups.** The velero key can delete what it wrote. Versioning keeps old versions, but whoever holds a key with version-delete rights can remove them. Not tested here. Production: S3 Object Lock in compliance mode, and a separate account.
 - **etcd encryption at rest**, and a drilled restore of the *live* etcd (runbook C). Chapter 20.
 - **Vault HA** (3 replicas, auto-unseal), so one node can't take secrets down.

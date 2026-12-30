@@ -65,6 +65,25 @@ kubectl apply -f vault-backup.yaml
 echo "vault backups: scheduled ($(kubectl -n vault get cronjob vault-backup -o jsonpath='{.spec.schedule}')). Run one now:"
 echo "  kubectl -n vault create job --from=cronjob/vault-backup vault-backup-manual-\$(date +%s)"
 
+# --- Harbor database dumps --------------------------------------------------------------------------
+# Encrypted to a gpg public key; the key pair is made here once, the private key never leaves ~/.dr-lab.
+GPG_HOME=$DR/gnupg
+if ! gpg --homedir "$GPG_HOME" --list-secret-keys harbor-backup >/dev/null 2>&1; then
+  ( umask 077; mkdir -p "$GPG_HOME"
+    gpg --homedir "$GPG_HOME" --batch --passphrase '' --quick-gen-key 'harbor-backup (lab DR, docs/19)' ed25519 cert never
+    fpr=$(gpg --homedir "$GPG_HOME" --list-keys --with-colons harbor-backup | awk -F: '/^fpr/{print $10; exit}')
+    gpg --homedir "$GPG_HOME" --batch --passphrase '' --quick-add-key "$fpr" cv25519 encr never ) 2>/dev/null
+  echo "harbor: new backup key pair; update RECIPIENT in harbor-db-backup.yaml to its fingerprint"
+fi
+gpg --homedir "$GPG_HOME" --armor --export harbor-backup > "$DR/harbor-backup.pub.asc"
+kubectl -n harbor create configmap harbor-db-backup-key --from-file=harbor-backup.pub.asc="$DR/harbor-backup.pub.asc" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n harbor create secret generic harbor-db-backup-s3 --from-env-file="$DR/harbor-backup.env" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl apply -f harbor-db-backup.yaml
+echo "harbor backups: scheduled ($(kubectl -n harbor get cronjob harbor-db-backup -o jsonpath='{.spec.schedule}')). Run one now:"
+echo "  kubectl -n harbor create job --from=cronjob/harbor-db-backup harbor-db-backup-manual-\$(date +%s)"
+
 # --- Velero ------------------------------------------------------------------------------------------
 VELERO_CHART_URL=https://github.com/vmware-tanzu/helm-charts/releases/download/velero-12.2.6/velero-12.2.6.tgz
 VELERO_CHART_SHA256=c76ed250a97f50df5ea6247d75e46f3da8c1de5c5b6897b6c4a478ab13462e1b   # from the repo's index.yaml

@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test velero-drill node-failure-drill
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test harbor-restore-test velero-drill node-failure-drill
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -80,7 +80,7 @@ falco-test:      ## runtime detection tests: each platform rule fires, normal wo
 dr-store:        ## start the off-cluster S3 store (SeaweedFS on the host) with one scoped key per backup (see docs/19)
 	./cluster/dr/s3-store.sh
 
-dr:              ## install etcd and Vault backup CronJobs and Velero with its schedules (needs dr-store, see docs/19)
+dr:              ## install etcd, Vault and Harbor DB backup CronJobs and Velero with its schedules (needs dr-store, see docs/19)
 	./cluster/dr/install.sh
 
 etcd-restore-test: ## restore the newest etcd backup into a throwaway etcd and check the cluster's keys (needs docker, see docs/19)
@@ -88,6 +88,9 @@ etcd-restore-test: ## restore the newest etcd backup into a throwaway etcd and c
 
 vault-restore-test: ## restore the newest Vault snapshot into a throwaway Vault and compare a secret (needs docker, see docs/19)
 	./tests/vault-restore-test.sh
+
+harbor-restore-test: ## restore the newest Harbor DB dump into a throwaway PostgreSQL and compare with live (see docs/19)
+	./tests/harbor-restore-test.sh
 
 velero-drill:    ## back up ns drtest, delete it, restore it and verify the data's hash chain (needs dr, see docs/19)
 	./tests/velero-drill.sh

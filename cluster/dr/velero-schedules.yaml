@@ -8,7 +8,7 @@
 #
 # Volume data is opt-in per namespace on purpose: Harbor's and Vault's PVs are local-path (hostPath),
 # which file-system backup cannot read. Vault is covered by its raft snapshot CronJob instead, and
-# Harbor's database needs a pg_dump hook or a CSI volume (docs/19, findings).
+# Harbor's database by its own pg_dump CronJob (harbor-db-backup.yaml, docs/19 section 4.3).
 apiVersion: velero.io/v1
 kind: Schedule
 metadata:
