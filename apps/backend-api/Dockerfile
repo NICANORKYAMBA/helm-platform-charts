@@ -1,13 +1,13 @@
 # Backend API: multi-stage build, pinned versions, fixed numeric non-root user.
 # The base image is pinned by digest, so a rebuild uses exactly the image that was scanned.
 # Dependabot (.github/dependabot.yml) proposes digest updates as pull requests.
-FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS builder
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 ARG APP_VERSION=1.0.1
 LABEL org.opencontainers.image.title="backend-api" \
