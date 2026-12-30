@@ -120,6 +120,10 @@ CRD schemas leave objects open (unknown fields are allowed), so `-strict` had no
 
 Regenerate the file when upgrading ESO (the command is in the file's `$comment`), or the check validates against an old API.
 
+### Testing it on kind without a Vault
+
+The kind job installs the charts with `environments/dev.yaml`, so it renders the ExternalSecret too, and the second CI failure was `no matches for kind "ExternalSecret"`: kind had no ESO. Setting `externalSecret.enabled=false` in CI would have made it pass by not testing the new path. Instead the job installs ESO 3.0.0 and applies [tests/fixtures/fake-secret-store.yaml](../tests/fixtures/fake-secret-store.yaml): a SecretStore with the same name (`vault`) that uses ESO's Fake provider, which returns static test values without calling Vault. The chart is unchanged, so CI proves the whole chain: ExternalSecret Ready → Secret created → pods start with `API_KEY` and `DB_PASSWORD` set (the job checks lengths, not values). What it can't prove is the Vault side (auth, policies, audit). That is what sections 5–7 test on the lab cluster.
+
 ## 5. Proving the boundaries
 
 Each attempt was run on the cluster, and the reasons come from Vault itself:
