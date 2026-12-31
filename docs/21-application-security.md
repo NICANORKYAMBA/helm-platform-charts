@@ -32,7 +32,7 @@ What changed, measured by the same tools before and after:
   read by a person     6 problems no scanner reported (section 3)      fixed, and 2 of them now have rules
 ```
 
-Every number in this chapter comes from a run on 31 December 2026, on the lab machine and in GitHub Actions.
+Every number in this chapter comes from a run on 31 December 2026, on the lab machine, in GitHub Actions (PR #24) and in the in-cluster Tekton build, where the two new source-scan steps passed under the restricted CI pod policy.
 
 Files:
 
@@ -253,6 +253,8 @@ Where each gate runs:
 The Tekton task now runs `secret-scan` and `sast` right after `clone`, so a build of source with a secret or a known-bad pattern stops before BuildKit starts. Both steps run as UID 65532 with every capability dropped, like the other non-BuildKit steps, so they need no exception in `policies/ci-pod-security.yaml`.
 
 **CodeQL** does what Semgrep's pattern rules can't: it follows data through the program (from `req.url` through three functions into a file path, for example). It runs as its own CI job with the one extra permission it needs, `security-events: write`, and reports to the repository's Security tab rather than failing the job. A new alert shows on the pull request. It was chosen over GitHub's "default setup" so the configuration, the query suite and the action version are in the repository and reviewed like everything else.
+
+Its first run, on the fixed code with the `security-extended` queries, raised **0 alerts** for Python, JavaScript and the workflows. Like the other gates, that is only worth something because of what it was checked against: CodeQL ran after the fixes, so it confirms them rather than having found them.
 
 The publish jobs now need the `appsec` job: nothing is released from a commit that fails a gate.
 
