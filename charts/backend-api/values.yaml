@@ -6,7 +6,7 @@ replicaCount: 2
 image:
   registry: ""
   repository: backend-api
-  tag: "1.1.0"          # pin a version or commit SHA; "latest" is rejected
+  tag: "1.2.0"          # pin a version or commit SHA; "latest" is rejected
   pullPolicy: IfNotPresent
 
 # Existing pull Secrets for a private registry, e.g. [{name: harbor-pull}]

@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir --require-hashes --no-deps --prefix=/install -r r
 
 FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
-ARG APP_VERSION=1.1.0
+ARG APP_VERSION=1.2.0
 LABEL org.opencontainers.image.title="backend-api" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.source="https://github.com/NICANORKYAMBA/helm-platform-charts"
