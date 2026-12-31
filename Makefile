@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test harbor-restore-test velero-drill node-failure-drill compliance cis compliance-test cis-gate-test
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test harbor-restore-test velero-drill node-failure-drill compliance cis compliance-test cis-gate-test appsec appsec-test
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -112,3 +112,10 @@ compliance-test: ## prove each control against the live cluster, then gate the C
 
 cis-gate-test:   ## offline tests of the CIS gate (run in CI)
 	./tests/cis-gate-tests.sh
+
+appsec: deps     ## application security gates: gitleaks, Semgrep, zizmor, Checkov, Trivy fs (needs docker, see docs/21; GATES="sast secrets" for some)
+	helm dependency build docs/solutions/web > /dev/null   # Checkov renders this chart too
+	./scripts/appsec-scan.sh $(GATES)
+
+appsec-test:     ## prove each appsec gate fails on a planted problem, and every suppression has a reason and review date (run in CI)
+	./tests/appsec-tests.sh

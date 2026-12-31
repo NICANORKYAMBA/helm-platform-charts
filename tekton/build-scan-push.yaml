@@ -1,8 +1,10 @@
 # Build an image from a git revision, scan it, and push it to Harbor only if the scan passes
-# (docs/16). One pod, five steps, sharing an emptyDir:
-#   clone -> build (rootless BuildKit, to a tarball) -> scan (Trivy) -> push (crane)
+# (docs/16). One pod, seven steps, sharing an emptyDir:
+#   clone -> secret-scan (gitleaks) -> sast (Semgrep, the repository's own rules, docs/21)
+#   -> build (rootless BuildKit, to a tarball) -> scan (Trivy) -> push (crane)
 #   -> wait-for-harbor-scan (Harbor's own verdict on the pushed digest)
-# Nothing reaches the registry before the scan passes. Harbor scans again on push and refuses
+# Nothing is built from source with a secret or a known-bad pattern in it, and nothing reaches
+# the registry before the image scan passes. Harbor scans again on push and refuses
 # pulls if a Critical finding appears later. Tekton Chains then signs the pushed digest and
 # attaches SLSA provenance, which Kyverno checks before anything runs it.
 #
@@ -77,6 +79,32 @@ spec:
         printf '%s' "$commit" > "$(results.CHAINS-GIT_COMMIT.path)"
         printf '%s' "$(params.url)" > "$(results.CHAINS-GIT_URL.path)"
         echo "built from $(params.url) at $commit"
+    - name: secret-scan
+      # The clone is shallow (one commit), so this checks the tree being built. The full history
+      # is scanned by the appsec job in GitHub CI on every push (docs/21).
+      image: docker.io/zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+      securityContext: *restricted
+      script: |
+        #!/bin/sh
+        set -eu
+        gitleaks dir "$(workspaces.work.path)/src" --redact --no-banner
+    - name: sast
+      # The custom rules travel with the source (appsec/semgrep/), so this step needs no network.
+      # The registry packs need semgrep.dev and run in GitHub CI.
+      image: docker.io/semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+      env:
+        - {name: HOME, value: $(workspaces.work.path)/home}
+        - {name: SEMGREP_SEND_METRICS, value: "off"}
+      securityContext: *restricted
+      script: |
+        #!/bin/sh
+        set -eu
+        src=$(workspaces.work.path)/src
+        if [ ! -d "$src/appsec/semgrep" ]; then
+          echo "no appsec/semgrep rules in this revision: skipping SAST" ; exit 0
+        fi
+        cd "$src"
+        semgrep scan --metrics=off --error --config appsec/semgrep/ .
     - name: build
       image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
       env:

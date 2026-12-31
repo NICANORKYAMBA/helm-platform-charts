@@ -5,7 +5,9 @@ FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+# --require-hashes: pip refuses any package that isn't in the lock file with a matching hash, so a
+# build can't pick up a new release of an indirect dependency, or a tampered one (docs/21).
+RUN pip install --no-cache-dir --require-hashes --no-deps --prefix=/install -r requirements.txt
 
 FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 

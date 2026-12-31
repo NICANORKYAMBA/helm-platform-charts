@@ -1,0 +1,23 @@
+# Rules for the mistakes this repository actually made (docs/21, section 3).
+# The registry packs (p/python, p/flask, p/nodejs, ...) found one issue in the first scan and missed
+# both of these, because they are about how this code uses its own settings and inputs.
+# Each rule file has test files of the same name next to it: `semgrep --test appsec/semgrep/`
+# checks that every rule fires on the bad examples (ruleid:) and stays quiet on the fixed ones (ok:).
+rules:
+  - id: unbounded-request-body
+    message: >-
+      The request body is collected without a size limit. One client can send gigabytes and the
+      process keeps them all in memory until it is OOM-killed. Check the size inside the 'data'
+      handler and answer 413 when it passes a limit.
+    severity: ERROR
+    languages: [javascript, typescript]
+    metadata:
+      cwe: "CWE-400: Uncontrolled Resource Consumption"
+      docs: docs/21-application-security.md
+    patterns:
+      - pattern: |
+          $REQ.on('data', ($CHUNK) => { ... })
+      - pattern-not: |
+          $REQ.on('data', ($CHUNK) => { ... if (<... $X.length ...> > $LIMIT) { ... } ... })
+      - pattern-not: |
+          $REQ.on('data', ($CHUNK) => { ... if (<... Buffer.byteLength(...) ...> > $LIMIT) { ... } ... })

@@ -1,0 +1,25 @@
+# Optional local hooks (docs/21, section 8): catch a secret or a known-bad pattern before it is
+# committed, which is the only point where it has not leaked yet. CI runs the same gates on every
+# push, so these are a fast first check, not the control.
+#
+#   pipx install pre-commit && pre-commit install
+#
+# Both hooks run the pinned scanner images through scripts/appsec-scan.sh (needs docker), so
+# a commit is checked by exactly what CI runs. The secrets gate scans the working tree and the
+# history; sast runs the custom rules and the registry packs.
+repos:
+  - repo: local
+    hooks:
+      - id: appsec-secrets
+        name: gitleaks (secrets)
+        entry: scripts/appsec-scan.sh secrets
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+      - id: appsec-sast
+        name: Semgrep (SAST)
+        entry: scripts/appsec-scan.sh sast
+        language: system
+        pass_filenames: false
+        types_or: [python, javascript, dockerfile, yaml]
+        stages: [pre-commit]
