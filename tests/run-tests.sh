@@ -52,7 +52,7 @@ expect_render "platform renders with node-api switched off" platform --set node-
 
 echo "== Rendered output"
 prod=$(helm template t charts/platform -f environments/prod.yaml)
-grep -q 'image: "registry.example.com/platform/backend-api:1.1.0"' <<<"$prod" && ok "global image registry reaches subcharts" || bad "global image registry not applied"
+grep -q 'image: "registry.example.com/platform/backend-api:1.2.0"' <<<"$prod" && ok "global image registry reaches subcharts" || bad "global image registry not applied"
 grep -q 'environment: prod' <<<"$prod" && ok "global environment label reaches subcharts" || bad "environment label missing"
 [ "$(grep -c '^kind: HorizontalPodAutoscaler' <<<"$prod")" = 2 ] && ok "prod autoscales both services" || bad "expected 2 HPAs in prod"
 ! grep -q '^  replicas:' <<<"$prod" && ok "fixed replica count dropped when autoscaling" || bad "replicas set alongside HPA"

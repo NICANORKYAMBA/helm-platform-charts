@@ -92,7 +92,7 @@ def metrics():
 
 # These will come from ConfigMaps/Secrets in Kubernetes
 APP_ENV = os.environ.get("APP_ENV", "development")
-APP_VERSION = os.environ.get("APP_VERSION", "1.1.0")
+APP_VERSION = os.environ.get("APP_VERSION", "1.2.0")
 DB_HOST = os.environ.get("DB_HOST", "localhost")
 # No fallback values for secrets (docs/21): a hardcoded default is a secret in the source code,
 # and a service that silently runs with it is worse than one that reports it isn't configured.
