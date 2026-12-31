@@ -64,6 +64,8 @@ jobs:
         run: ./tests/falco-rules-check.sh
       - name: Unit-test the SIEM detections in a throwaway Loki (docs/22)
         run: ./tests/siem-rules-test.sh
+      - name: Test the log pipeline's credential redaction with the pinned Alloy (docs/22)
+        run: ./tests/redaction-test.sh
       - name: Validate the log pipeline (Alloy config with the pinned image, manifests against their schemas)
         run: |
           ALLOY=$(sed -n 's/^ALLOY=//p' cluster/logging/install.sh)

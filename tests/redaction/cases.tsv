@@ -1,0 +1,29 @@
+# input<TAB>expected output after redaction. Lines starting with # are comments.
+# {PW} (any credential value), {AWS_KEY} and {JWT} are filled in by tests/redaction-test.sh with random values at each run, so
+# nothing here looks like a credential to the secret scanners (chapter 21).
+# Already covered before finding 12
+login ok password={PW}	login ok password=<redacted>
+{"user":"a","password":"{PW}","ok":true}	{"user":"a","password":"<redacted>","ok":true}
+GET /api/users?token={PW}&page=2	GET /api/users?token=<redacted>&page=2
+GET /api/users?access_token={PW}	GET /api/users?access_token=<redacted>
+Authorization: Bearer {PW}	Authorization: Bearer <redacted>
+aws key {AWS_KEY}	aws key <redacted-aws-key>
+session {JWT}	session <redacted-jwt>
+# Missed before (CKAD Lab 10 Exercise 20, docs/22 finding 12)
+GET /api/users?pwd={PW}	GET /api/users?pwd=<redacted>
+login pass={PW}	login pass=<redacted>
+{"passphrase":"{PW} horse"}	{"passphrase":"<redacted>"}
+db credentials=admin:{PW}	db credentials=<redacted>
+GET /reset/{PW}	GET /reset/<redacted>
+GET /api/password-reset/{PW}?x=1	GET /api/password-reset/<redacted>?x=1
+GET /invite/{PW} HTTP/1.1	GET /invite/<redacted> HTTP/1.1
+GET /verify-email/{PW}	GET /verify-email/<redacted>
+GET /download?X-Amz-Signature={PW}&X-Amz-Credential={AWS_KEY}/20261231	GET /download?X-Amz-Signature=<redacted>&X-Amz-Credential=<redacted>
+# Must stay as they are: no credential in them
+GET /api/users/42	GET /api/users/42
+bypass=true mode=fast	bypass=true mode=fast
+{"status":200,"code":"200","url":"/api/users"}	{"status":200,"code":"200","url":"/api/users"}
+GET /reset	GET /reset
+compass=north	compass=north
+password policy updated for 3 users	password policy updated for 3 users
+request completed in 12ms	request completed in 12ms

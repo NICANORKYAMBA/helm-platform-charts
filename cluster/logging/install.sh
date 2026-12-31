@@ -10,7 +10,8 @@
 #   2. each chart's files are compared with the source commit in Grafana's repository it was
 #      released from: the tarball holds nothing that isn't in public, reviewable git history;
 #   3. each image is pinned by digest in the values files, and the digests are the ones below;
-#   4. the detection rules must pass tests/siem-rules-test.sh with this Loki image first.
+#   4. the detection rules must pass tests/siem-rules-test.sh with this Loki image first, and the
+#      redaction must pass tests/redaction-test.sh with this Alloy image.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -82,6 +83,7 @@ imgs=$(helm template loki "$tmp/loki" -n logging -f loki-values.yaml | sed -n 's
 docker run --rm -e NODE_NAME=check -v "$PWD/config.alloy:/c/config.alloy:ro" "$ALLOY" validate /c/config.alloy
 echo "config.alloy: valid (${ALLOY%@*})"
 ../../tests/siem-rules-test.sh
+../../tests/redaction-test.sh
 
 kubectl apply -f ../../gitops/namespaces.yaml >/dev/null      # logging (restricted), log-shipper (privileged)
 kubectl apply -f networkpolicy.yaml -f rbac.yaml >/dev/null
