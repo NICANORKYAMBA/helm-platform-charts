@@ -49,6 +49,26 @@ def start_timer():
     return None
 
 
+# Response headers for an API that only ever returns JSON or metrics (docs/21, found by ZAP).
+# The browser is told not to guess content types, not to frame or cache the response, and not
+# to load anything from it; none of that is needed by a JSON client, so nothing breaks.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "Cache-Control": "no-store",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+@app.after_request
+def security_headers(response):
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
 @app.after_request
 def record(response):
     route = route_label()
@@ -74,8 +94,10 @@ def metrics():
 APP_ENV = os.environ.get("APP_ENV", "development")
 APP_VERSION = os.environ.get("APP_VERSION", "1.1.0")
 DB_HOST = os.environ.get("DB_HOST", "localhost")
-DB_PASSWORD = os.environ.get("DB_PASSWORD", "not-set")
-SECRET_KEY = os.environ.get("SECRET_KEY", "default-secret")
+# No fallback values for secrets (docs/21): a hardcoded default is a secret in the source code,
+# and a service that silently runs with it is worse than one that reports it isn't configured.
+DB_PASSWORD = os.environ.get("DB_PASSWORD")
+SECRET_KEY = os.environ.get("SECRET_KEY")
 
 
 @app.route("/")
@@ -109,8 +131,8 @@ def config():
         "APP_ENV": APP_ENV,
         "APP_VERSION": APP_VERSION,
         "DB_HOST": DB_HOST,
-        "DB_PASSWORD": "***" if DB_PASSWORD != "not-set" else "not-set",
-        "SECRET_KEY": "***" if SECRET_KEY != "default-secret" else "default-secret"
+        "DB_PASSWORD": "set" if DB_PASSWORD else "not-set",
+        "SECRET_KEY": "set" if SECRET_KEY else "not-set"
     })
 
 
@@ -122,12 +144,12 @@ def info():
         "pod_ip": socket.gethostbyname(socket.gethostname()),
         "version": APP_VERSION,
         "environment": APP_ENV,
-        "python_path": os.environ.get("PATH", ""),
         "uid": os.getuid(),
         "gid": os.getgid()
     })
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+    # Local development only; the image runs gunicorn. Listen on localhost unless told otherwise
+    # (HOST=0.0.0.0 inside a container), so the development server is never exposed by accident.
+    app.run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", 5000)))

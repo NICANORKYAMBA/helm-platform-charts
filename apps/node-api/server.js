@@ -10,6 +10,43 @@ const ENVIRONMENT = process.env.ENVIRONMENT || 'development';
 const DB_HOST = process.env.DB_HOST || 'localhost';
 const CACHE_ENABLED = process.env.CACHE_ENABLED === 'true';
 
+// Drill and debug endpoints (docs/21). /toggle-health lets any caller fail the liveness probe,
+// so Kubernetes restarts the pod: one unauthenticated request is a denial of service. /leak,
+// /slow and /error load the service on demand, and /logs returns request URLs, which can carry
+// tokens. They stay for drills and labs, but only when DRILL_ENDPOINTS=true, and the ones that
+// change state only answer POST, so a link or an image tag in a web page can't trigger them.
+const DRILL_ENDPOINTS = process.env.DRILL_ENDPOINTS === 'true';
+const DRILL_ROUTES = new Set(['/toggle-health', '/toggle-ready', '/leak', '/slow', '/error', '/logs']);
+const DRILL_POST_ONLY = new Set(['/toggle-health', '/toggle-ready', '/leak']);
+
+// The largest request body accepted (1 MiB). Without a limit, one large POST fills the memory.
+const MAX_BODY_BYTES = 1024 * 1024;
+
+// The root page's stylesheet. The CSP allows exactly this text, by its hash, instead of
+// 'unsafe-inline', which would allow any inline style an attacker managed to inject.
+const ROOT_STYLE = `
+          body { font-family: Arial, sans-serif; max-width: 800px; margin: 50px auto; padding: 20px; }
+          h1 { color: #FF9900; }
+          .info { background: #f4f4f4; padding: 15px; border-radius: 5px; margin: 10px 0; }
+          .endpoint { background: #e8f4f8; padding: 10px; margin: 5px 0; border-left: 4px solid #0073bb; }
+          code { background: #333; color: #fff; padding: 2px 6px; border-radius: 3px; }
+        `;
+const ROOT_STYLE_HASH = crypto.createHash('sha256').update(ROOT_STYLE).digest('base64');
+
+// Response headers (docs/21, found by ZAP): no content-type guessing, no framing, no caching,
+// nothing loaded from the responses except the root page's own stylesheet.
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ROOT_STYLE_HASH}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+  'Cache-Control': 'no-store',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+  'Referrer-Policy': 'no-referrer',
+};
+
 // Application state
 let requestCount = 0;
 let errorCount = 0;
@@ -107,6 +144,21 @@ const server = http.createServer((req, res) => {
   const route = routeOf(req.url);
   res.on('finish', () => observe(req.method, route, res.statusCode, Number(process.hrtime.bigint() - started) / 1e9));
   log('info', `${req.method} ${req.url}`, { method: req.method, url: req.url });
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+
+  const path = req.url.split('?')[0];
+  if (DRILL_ROUTES.has(path)) {
+    if (!DRILL_ENDPOINTS) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not Found', path }));
+      return;
+    }
+    if (DRILL_POST_ONLY.has(path) && req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST' });
+      res.end(JSON.stringify({ error: 'Method Not Allowed', allow: 'POST' }));
+      return;
+    }
+  }
   
   // Health check endpoint (liveness)
   if (req.url === '/health') {
@@ -141,7 +193,7 @@ const server = http.createServer((req, res) => {
   }
   
   // Toggle health endpoint
-  if (req.url === '/toggle-health') {
+  if (path === '/toggle-health') {
     isHealthy = !isHealthy;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ health: isHealthy ? 'enabled' : 'disabled' }));
@@ -149,7 +201,7 @@ const server = http.createServer((req, res) => {
   }
   
   // Toggle readiness endpoint
-  if (req.url === '/toggle-ready') {
+  if (path === '/toggle-ready') {
     isReady = !isReady;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ readiness: isReady ? 'enabled' : 'disabled' }));
@@ -244,8 +296,19 @@ const server = http.createServer((req, res) => {
   // API: Create user
   if (req.url === '/api/users' && req.method === 'POST') {
     let body = '';
-    req.on('data', chunk => { body += chunk; });
+    let tooLarge = false;
+    req.on('data', chunk => {
+      if (tooLarge) return;
+      body += chunk;
+      if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
+        tooLarge = true;
+        body = '';
+        res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({ error: 'Payload Too Large', limit_bytes: MAX_BODY_BYTES }));
+      }
+    });
     req.on('end', () => {
+      if (tooLarge) return;
       try {
         const userData = JSON.parse(body);
         const userId = `user-${crypto.randomBytes(4).toString('hex')}`;
@@ -286,7 +349,7 @@ const server = http.createServer((req, res) => {
   }
   
   // Logs endpoint
-  if (req.url === '/logs') {
+  if (path === '/logs') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ count: logs.length, logs: logs.slice(-50) }));
     return;
@@ -309,7 +372,7 @@ const server = http.createServer((req, res) => {
   }
   
   // Simulate slow endpoint
-  if (req.url === '/slow') {
+  if (path === '/slow') {
     setTimeout(() => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ message: 'Slow response after 3 seconds' }));
@@ -318,7 +381,7 @@ const server = http.createServer((req, res) => {
   }
   
   // Simulate error
-  if (req.url === '/error') {
+  if (path === '/error') {
     errorCount++;
     log('error', 'Simulated error endpoint called');
     res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -327,7 +390,7 @@ const server = http.createServer((req, res) => {
   }
   
   // Simulate memory leak (for testing)
-  if (req.url === '/leak') {
+  if (path === '/leak') {
     const leak = [];
     for (let i = 0; i < 100000; i++) {
       leak.push(new Array(1000).fill('x'));
@@ -345,13 +408,7 @@ const server = http.createServer((req, res) => {
       <html>
       <head>
         <title>CKAD Practice App</title>
-        <style>
-          body { font-family: Arial, sans-serif; max-width: 800px; margin: 50px auto; padding: 20px; }
-          h1 { color: #FF9900; }
-          .info { background: #f4f4f4; padding: 15px; border-radius: 5px; margin: 10px 0; }
-          .endpoint { background: #e8f4f8; padding: 10px; margin: 5px 0; border-left: 4px solid #0073bb; }
-          code { background: #333; color: #fff; padding: 2px 6px; border-radius: 3px; }
-        </style>
+        <style>${ROOT_STYLE}</style>
       </head>
       <body>
         <h1>🚀 CKAD Practice Application</h1>
@@ -369,7 +426,7 @@ const server = http.createServer((req, res) => {
         <div class="endpoint"><code>GET /ready</code> - Readiness check (readiness probe)</div>
         <div class="endpoint"><code>GET /metrics</code> - Prometheus metrics (text format)</div>
         <div class="endpoint"><code>GET /stats</code> - Application statistics (JSON)</div>
-        <div class="endpoint"><code>GET /logs</code> - Application logs (last 50)</div>
+        <div class="endpoint"><code>GET /logs</code> - Application logs (last 50, drills only)</div>
         <div class="endpoint"><code>GET /config</code> - Application configuration</div>
         
         <h2>API Endpoints:</h2>
@@ -378,12 +435,12 @@ const server = http.createServer((req, res) => {
         <div class="endpoint"><code>POST /api/users</code> - Create new user</div>
         <div class="endpoint"><code>DELETE /api/users/:id</code> - Delete user</div>
         
-        <h2>Testing & Control:</h2>
-        <div class="endpoint"><code>GET /toggle-health</code> - Toggle health status</div>
-        <div class="endpoint"><code>GET /toggle-ready</code> - Toggle readiness status</div>
+        <h2>Testing & Control (only with DRILL_ENDPOINTS=true):</h2>
+        <div class="endpoint"><code>POST /toggle-health</code> - Toggle health status</div>
+        <div class="endpoint"><code>POST /toggle-ready</code> - Toggle readiness status</div>
         <div class="endpoint"><code>GET /slow</code> - Slow endpoint (3s delay)</div>
         <div class="endpoint"><code>GET /error</code> - Simulate 500 error</div>
-        <div class="endpoint"><code>GET /leak</code> - Simulate memory leak</div>
+        <div class="endpoint"><code>POST /leak</code> - Simulate memory leak</div>
         
         <p><em>Perfect for CKAD labs: probes, services, deployments, and more!</em></p>
       </body>
