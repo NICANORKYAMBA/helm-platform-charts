@@ -399,22 +399,11 @@ jobs:
         run: |
           printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Package and push (new versions only; an existing unsigned version fails the job)
+      - name: Package, push and sign each chart in turn (new versions only; an existing unsigned version fails the job)
         run: |
           export SIGNER_IDENTITY="^https://github.com/${GITHUB_REPOSITORY}/\.github/workflows/charts\.yml@refs/tags/v"
+          export SIGN=1   # sign each chart right after its push, with retries (docs/13, section 6.5)
           ./scripts/publish-charts.sh "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
-      - name: Sign every chart pushed in this run (keyless, by digest)
-        run: |
-          # GHCR sometimes refuses a valid upload (MANIFEST_BLOB_UNKNOWN on v0.4.0, docs/13
-          # section 6.5). Signing the same digest again is safe, so retry before failing.
-          while read -r ref; do
-            for attempt in 1 2 3; do
-              cosign sign --yes "$ref" && break
-              [ "$attempt" = 3 ] && { echo "::error::signing $ref failed 3 times"; exit 1; }
-              echo "::warning::signing $ref failed (attempt $attempt), retrying in $((attempt * 20))s"
-              sleep $((attempt * 20))
-            done
-          done < dist/pushed.txt
       - name: Verify every chart pushed in this run (strict)
         run: |
           identity="^https://github.com/${GITHUB_REPOSITORY}/\.github/workflows/charts\.yml@refs/tags/v"
