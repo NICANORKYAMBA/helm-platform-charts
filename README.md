@@ -294,7 +294,7 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - `tests/slo-tests.sh`: 20 rules, 8 promtool test cases, SUCCESS
 - release `v0.3.0` checked with no registry login: images signed by `charts.yml@refs/tags/v0.3.0`, SBOMs (backend-api 98 components, node-api 21), SLSA provenance, charts signed. Dev promoted by GitOps to chart 0.3.0 with monitoring on: running digests match the signed ones, 5 of 5 targets up, SLO rules healthy
 - Falco 0.45.2 (modern eBPF) and Falcosidekick 2.35.1, installed only after the chart's cosign signature and checksum and both images' signatures at their release tags check out; no rules downloaded at runtime
-- `tests/falco-tests.sh` 8/8 in scope, and the detections fail out of scope (the tests can fail)
+- `tests/falco-tests.sh` 11/11 in scope (including a pod that mounts a token: its start is quiet, a read of the token fires), and the detections fail out of scope (the tests can fail)
 - incident drill in `platform-dev`: all five attacker steps detected within a second, the three CRITICAL ones paged; the pod was quarantined (replacement Running in 23 s, egress and ingress blocked, Argo CD Healthy), evidence collected with checksums, `API_KEY` and `DB_PASSWORD` rotated and verified in every new pod
 - the drill found and fixed: the signed-image policy blocking the quarantine (it re-verified on label changes and timed out), `kubectl debug` admitting an unsigned image, and a false positive on every backend-api start
 

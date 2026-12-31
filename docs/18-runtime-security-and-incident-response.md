@@ -30,7 +30,7 @@ The drill found two problems in the platform itself, and both are fixed here:
 | [cluster/falco/values.yaml](../cluster/falco/values.yaml) | digests, modern eBPF, no rule downloads, sidekick → Alertmanager |
 | [cluster/falco/rules/platform-rules.yaml](../cluster/falco/rules/platform-rules.yaml) | the five platform rules |
 | [tests/falco-rules-check.sh](../tests/falco-rules-check.sh) | the rules must load in the pinned Falco **with no warnings** (CI runs it) |
-| [tests/falco-tests.sh](../tests/falco-tests.sh) | each rule fires for its behaviour; normal work stays quiet (8 cases) |
+| [tests/falco-tests.sh](../tests/falco-tests.sh) | each rule fires for its behaviour; normal work stays quiet (11 cases) |
 | [incident-response/quarantine.sh](../incident-response/quarantine.sh) | takes a pod out of service, keeps it running, denies its traffic |
 | [incident-response/collect-evidence.sh](../incident-response/collect-evidence.sh) | evidence into `~/ir-evidence/<id>/`, with checksums |
 | [incident-response/rotate-secrets.sh](../incident-response/rotate-secrets.sh) | Vault → ESO → Secret → pods, verified by fingerprints |
@@ -72,7 +72,7 @@ The rules apply to `platform_workload`: a container in a `platform-*` namespace,
 | Platform shell in workload | `sh`, `bash`, ... started in the container (except as its PID 1, see finding 9) | WARNING → ticket | T1059 |
 | Platform executable from writable mount | a process whose binary is in `/tmp/` or `/dev/shm/` | CRITICAL → page | T1105 |
 | Platform tool download or install | `curl`, `wget`, `nc`, `nmap`, `ssh`, ... or a package manager | CRITICAL → page | T1105 |
-| Platform service account token access | `open*` of `/var/run/secrets/kubernetes.io/serviceaccount/...` | WARNING → ticket | T1552 |
+| Platform service account token access | `open*` of `/var/run/secrets/kubernetes.io/serviceaccount/...` (except runc opening the mount directory at start, see finding 18) | WARNING → ticket | T1552 |
 | Platform outbound connection to the internet | a connection to a non-private address | CRITICAL → page | T1071 |
 
 These rules are allow-by-absence. Python and Node services never start a shell, never need curl and never call the internet, so *any* of these is a signal. A generic rule set has to guess what your apps do; you know what they do.
@@ -85,7 +85,7 @@ The token rule fires even though the platform pods don't mount a token (`automou
 
 ```bash
 make falco-rules    # static: loads in the pinned Falco, no warnings
-make falco-test     # live: 8 cases against a pod running the released backend-api image
+make falco-test     # live: 11 cases against a pod running the released backend-api image
 ```
 
 `falco-tests.sh` starts a target pod in `platform-sectest` that boots through `sh -c exec ...`, as the real image does. It then checks the following.
@@ -95,10 +95,14 @@ make falco-test     # live: 8 cases against a pod running the released backend-a
   - the interpreter reading its files;
   - a connection inside the cluster (DNS).
 - **Detected:** one case per rule.
+- **A second pod that mounts a token** (finding 18):
+  - quiet: its start, when runc opens the mount directory;
+  - detected: reading the token, and reading it from a process renamed `runc:[1:CHILD]`.
 
 The test can fail, and I checked that it does:
 - run with `NS=sectest-outside` (out of scope), the five detections fail;
-- before the fix for finding 9, the start case failed.
+- before the fix for finding 9, the start case failed;
+- before the fix for finding 18, the start case of the pod with a token failed (10/11).
 
 ## 3. Alerts: Falcosidekick → Alertmanager
 
@@ -284,6 +288,7 @@ Afterwards, Argo CD was Synced and Healthy, two fresh backend-api pods were runn
 | 15 | **No API audit log** in the lab (`kube-apiserver` has no `--audit-*` flags). Falco knows *what* ran in the pod, not *who* ran `kubectl exec`. quarantine.sh records only the responder (`minikube-user`). | Gap. In production, enable API audit logging for `pods/exec`, `pods/attach`, `pods/ephemeralcontainers` and Secrets, and ship it to the SIEM. That log answers "whose credential was it?". |
 | 16 | The containment check (quarantine.sh's egress test) is itself an outbound connection attempt, and pages. | Expected. Note it in the incident ticket. The pod name and the quarantine label make it obvious. |
 | 17 | The stock rule *Terminal shell in container* never fired: it needs a TTY (`proc.tty != 0`), and these sessions had none. | Untested, not broken. The platform rule doesn't depend on a TTY. |
+| 18 | **False positive on every start of a `platform-*` pod that mounts a token.** While it sets the container up, runc (`runc:[1:CHILD] init`, before the entrypoint runs) opens the mount directory `/var/run/secrets/kubernetes.io/serviceaccount`, which matched the token rule. The platform charts turn token mounts off, so they never fired it. Lab and test pods did: 25 events in a day, found while building the incident timeline in the logging lab (chapter 22). | Excluded only *runc opening the directory itself*: a process name is easy to fake, but a faked name still has to open `.../token` to get a credential, and that open fires. Two cases in `falco-tests.sh`: the start must be quiet (it failed before the fix), and reading the token from a process renamed `runc:[1:CHILD]` must still fire. |
 
 ## Runbook: Falco alert on a platform workload
 
