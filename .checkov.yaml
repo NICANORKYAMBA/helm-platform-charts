@@ -1,0 +1,38 @@
+# Checkov settings for this repository (docs/21, section 4).
+# Run it with scripts/appsec-scan.sh iac, which passes the directory to scan (-d).
+#
+# Every skip below is a decision, not a silence. Each has the reason and a review date, and
+# tests/appsec-tests.sh fails if a skip is added without both, or after its review date.
+# Prefer an inline "# checkov:skip=ID: reason" on the one line it covers; skip a check here only
+# when it is wrong for the whole repository.
+framework:
+  - dockerfile
+  - helm
+  - secrets
+# github_actions is not here: it scanned 0 resources in this repository and still passed, so it
+# would only look like coverage. zizmor scans the workflows instead (docs/21, finding 3).
+skip-path:
+  - tests/fixtures/vulnerable-image   # must stay vulnerable: CI proves the image scan rejects it
+  - appsec/semgrep                    # Semgrep rule tests, bad on purpose
+  - charts/platform-lib               # a library chart: it renders nothing on its own, and is scanned through the charts that use it
+  - rendered
+  - dist
+compact: true
+quiet: true
+skip-check:
+  # reason: Helm puts every object in the release namespace (helm install -n). Hardcoding one in
+  #         the templates would break installing the same chart into dev and prod. review: 2027-06-30
+  - CKV_K8S_21
+  # reason: the app charts take a tag, so one chart serves every environment. In the namespaces
+  #         labelled policy.platform/signed-images=required, Kyverno (policies/require-signed-images.yaml,
+  #         mutateDigest: true) verifies the signature and rewrites the Pod to the verified digest at
+  #         admission, so what runs there is pinned by digest. docs/14. The helm test image is
+  #         pinned by digest in the template. review: 2027-06-30
+  - CKV_K8S_43
+  # reason: Always only matters for a tag that can move. Pods run the digest Kyverno wrote in
+  #         (see CKV_K8S_43), which cannot change, so IfNotPresent pulls the same bytes and keeps
+  #         working while the registry is down. review: 2027-06-30
+  - CKV_K8S_15
+  # reason: Kubernetes ignores the Dockerfile HEALTHCHECK. Health is checked by the liveness and
+  #         readiness probes in charts/platform-lib, which the helm tests exercise. review: 2027-06-30
+  - CKV_DOCKER_2

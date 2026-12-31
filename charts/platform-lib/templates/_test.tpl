@@ -9,6 +9,10 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    # Checkov skips for this pod only (docs/21): a pod that runs one wget and exits has nothing
+    # for a probe to check, and Kubernetes would restart it, not report it, if one failed.
+    checkov.io/skip1: CKV_K8S_8=one-shot helm test pod, exits in seconds
+    checkov.io/skip2: CKV_K8S_9=one-shot helm test pod, exits in seconds
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
@@ -19,7 +23,8 @@ spec:
       type: RuntimeDefault
   containers:
     - name: http-check
-      image: busybox:1.37
+      # pinned by digest: the tag can be re-pushed (docs/13). Update both together.
+      image: busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
       command: ["sh", "-c"]
       args:
         - >-

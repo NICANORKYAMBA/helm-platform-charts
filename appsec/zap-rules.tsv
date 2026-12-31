@@ -1,0 +1,4 @@
+# ZAP baseline rules (docs/21, section 5). Format: rule id<TAB>IGNORE|WARN|FAIL<TAB>reason
+# CI runs zap-baseline.py without -I, so any warning not ignored here exits non-zero and fails the build.
+# Lines starting with # are comments for people; zap-baseline.py skips them.
+10049	IGNORE	(Non-Storable Content: every response is sent with Cache-Control: no-store on purpose, so no proxy or browser keeps API data. review: 2027-06-30)

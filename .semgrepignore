@@ -1,0 +1,11 @@
+# Semgrep skips these (docs/21). Everything else in the repository is scanned.
+# appsec/semgrep/ holds the custom rules' test files, which are bad on purpose.
+appsec/semgrep/
+# a deliberately vulnerable image the CI scanners must reject (docs/13)
+tests/fixtures/vulnerable-image/
+# generated: JSON schemas, rendered output and built chart dependencies
+schema/
+rendered/
+dist/
+charts/*/charts/
+docs/solutions/*/charts/

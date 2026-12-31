@@ -15,7 +15,7 @@ expose:
     name: harbor
 externalURL: https://harbor.harbor.svc.cluster.local
 
-existingSecretAdminPassword: harbor-admin
+existingSecretAdminPassword: harbor-admin  # checkov:skip=CKV_SECRET_6: the name of a Secret, not a password (docs/21)
 existingSecretAdminPasswordKey: HARBOR_ADMIN_PASSWORD
 existingSecretSecretKey: harbor-secret-key   # key "secretKey": encrypts robot and replication credentials
 # database.internal.password has no existingSecret option; install.sh passes it from ~/.harbor-lab

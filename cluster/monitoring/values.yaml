@@ -77,7 +77,7 @@ grafana:
   admin:
     existingSecret: grafana-admin        # created by install.sh; never the chart's default password
     userKey: admin-user
-    passwordKey: admin-password
+    passwordKey: admin-password          # checkov:skip=CKV_SECRET_6: a key name in the Secret, not a password (docs/21)
   testFramework: {enabled: false}        # helm test pod (bats image, unpinned)
   persistence: {enabled: false}          # dashboards come from ConfigMaps, so nothing is lost on restart
   resources:

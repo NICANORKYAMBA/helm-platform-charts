@@ -10,7 +10,7 @@ backend-api:
     maxReplicas: 10
   pdb:
     minAvailable: 2
-  existingSecret: backend-api-secrets
+  existingSecret: backend-api-secrets  # checkov:skip=CKV_SECRET_6: the name of a Secret, not a value (docs/21)
   networkPolicy:
     allowNamespaces: [ingress-nginx]
   ingress:
