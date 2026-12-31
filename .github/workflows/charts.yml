@@ -5,6 +5,8 @@ name: charts
 # - scanners run as container images pinned by digest, and Trivy's image signature is verified
 # - jobs get the least permissions they need; only the publish jobs can write packages or sign
 # - images and charts are signed keylessly (no long-lived keys) and verified before the run ends
+# - no ${{ }} expression inside a run: script (values reach scripts through env), and no checkout
+#   keeps the token in .git/config: both checked by zizmor in the appsec job (docs/21)
 
 on:
   push:
@@ -19,6 +21,8 @@ env:
   HELM_VERSION: v4.3.3
   # aquasec/trivy:0.76.2, signed by github.com/aquasecurity/trivy release workflows
   TRIVY_IMAGE: aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+  # ghcr.io/zaproxy/zaproxy:2.17.1, for the DAST scan in the deploy job (docs/21)
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy@sha256:fe2488fefce791fb4cb8588a19b0a3b055f50c66fb6fb729e0f91e3a2c9d88d8
 
 jobs:
   test:
@@ -26,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # no job pushes with git: don't leave the token in .git/config
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
@@ -96,20 +102,69 @@ jobs:
           EOF
           ./tests/cis-gate-tests.sh
 
+  appsec:
+    name: Application security gates (secrets, SAST, workflows, IaC, SCA)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0               # gitleaks scans every commit, not only the last one
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Build the chart dependencies (Checkov renders every chart)
+        run: |
+          for c in charts/backend-api charts/node-api charts/platform docs/solutions/web; do
+            helm dependency build "$c" > /dev/null
+          done
+      - name: Run every gate (scripts/appsec-scan.sh, the same script as make appsec)
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only: zizmor's online audits (impostor commits, advisories)
+        run: ./scripts/appsec-scan.sh
+      - name: Prove each gate fails on a planted problem, and every suppression is justified
+        run: ./tests/appsec-tests.sh
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # upload the results to code scanning (the Security tab)
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # no job pushes with git: don't leave the token in .git/config
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
   images:
     name: Build and scan ${{ matrix.app }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
         app: [backend-api, node-api]
+    env:
+      APP: ${{ matrix.app }}   # expressions go through env, never straight into a script (docs/21)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # no job pushes with git: don't leave the token in .git/config
       - name: Build
-        run: docker build -t "${{ matrix.app }}:ci" "apps/${{ matrix.app }}"
+        run: docker build -t "$APP:ci" "apps/$APP"
       - name: Scan (fail on fixable HIGH and CRITICAL vulnerabilities, and on secrets)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
-            --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${{ matrix.app }}:ci"
+            --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$APP:ci"
 
   deploy:
     name: Install on a kind cluster and run helm test
@@ -117,6 +172,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # no job pushes with git: don't leave the token in .git/config
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
@@ -179,6 +236,31 @@ jobs:
           # dev's monitoring objects were accepted by the API server (docs/17)
           test "$(kubectl get servicemonitors,prometheusrules -n platform-dev -o name | wc -l)" -eq 4
           ./tests/rbac-tests.sh
+      - name: DAST - OWASP ZAP baseline against both running services (docs/21)
+        run: |
+          kubectl -n platform-dev port-forward svc/platform-backend-api 18080:80 > /dev/null 2>&1 &
+          kubectl -n platform-dev port-forward svc/platform-node-api 18081:80 > /dev/null 2>&1 &
+          trap 'kill $(jobs -p) 2>/dev/null' EXIT
+          for port in 18080 18081; do
+            timeout 30 sh -c "until curl -fs -o /dev/null http://127.0.0.1:$port/health; do sleep 1; done"
+          done
+          # ZAP rule 10049 is ignored in appsec/zap-rules.tsv, and the same rule also reports
+          # cacheable responses, so the no-store header is checked directly here
+          for port in 18080 18081; do
+            curl -fsS -D - -o /dev/null "http://127.0.0.1:$port/" | grep -qiE '^cache-control:.*no-store' \
+              || { echo "::error::port $port: responses are not Cache-Control: no-store"; exit 1; }
+          done
+          # the failure drills are off unless DRILL_ENDPOINTS=true: one request must not restart a pod
+          for path in /toggle-health /toggle-ready /leak /slow /error /logs; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:18081$path")
+            [ "$code" = 404 ] || { echo "::error::node-api $path answered $code, expected 404"; exit 1; }
+          done
+          # passive scan: any warning not ignored in the rules file fails the step (no -I)
+          mkdir -p zap && cp appsec/zap-rules.tsv zap/ && chmod 777 zap
+          for port in 18080 18081; do
+            docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+              zap-baseline.py -t "http://127.0.0.1:$port" -c zap-rules.tsv -s
+          done
       - name: Upgrade and roll back
         run: |
           helm upgrade platform charts/platform -n platform-dev -f environments/dev.yaml \
@@ -195,7 +277,7 @@ jobs:
   publish-images:
     name: Publish, sign and attest ${{ matrix.app }} (on version tags)
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, images, deploy]
+    needs: [test, appsec, images, deploy]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false       # never cancel one app halfway between push and sign
@@ -206,25 +288,34 @@ jobs:
       packages: write        # push to ghcr.io
       id-token: write        # GitHub OIDC token for keyless signing (Sigstore Fulcio)
       attestations: write    # build provenance
+    env:
+      APP: ${{ matrix.app }}   # expressions go through env, never straight into a script (docs/21)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # no job pushes with git: don't leave the token in .git/config
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.1
       - name: Resolve the image name and version
         id: ref
         run: |
-          tag=$(sed -n 's/^  tag: "\([^"]*\)".*/\1/p' "charts/${{ matrix.app }}/values.yaml")
+          tag=$(sed -n 's/^  tag: "\([^"]*\)".*/\1/p' "charts/$APP/values.yaml")
           # ghcr.io/<owner>/<repo>/<app>: the package is linked to this repository, and can't clash
           # with an unrelated package of the same name elsewhere in the account
-          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.app }}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}/$APP" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Skip versions already published and signed (image tags are never overwritten)
         id: exists
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          TAG: ${{ steps.ref.outputs.tag }}
         run: |
-          ref="${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}"
+          ref="$IMAGE:$TAG"
           if docker manifest inspect "$ref" >/dev/null 2>&1; then
             # Fail closed: an existing tag is only trusted if this workflow signed it. Anything else
             # (a half-finished run, a manual push, an attacker) needs a person to look at it.
@@ -241,9 +332,12 @@ jobs:
       - name: Build, scan again with today's vulnerability data, push
         if: steps.exists.outputs.published != 'true'
         id: push
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          TAG: ${{ steps.ref.outputs.tag }}
         run: |
-          ref="${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}"
-          docker build -t "$ref" --build-arg APP_VERSION="${{ steps.ref.outputs.tag }}" "apps/${{ matrix.app }}"
+          ref="$IMAGE:$TAG"
+          docker build -t "$ref" --build-arg APP_VERSION="$TAG" "apps/$APP"
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
             --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$ref"
           # GHCR has denied a valid push intermittently (see docs/13, section 6). Pushing the same
@@ -258,14 +352,20 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Sign the image (keyless, by digest)
         if: steps.exists.outputs.published != 'true'
-        run: cosign sign --yes "${{ steps.ref.outputs.image }}@${{ steps.push.outputs.digest }}"
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
       - name: Generate the SBOM and attach it as a signed attestation
         if: steps.exists.outputs.published != 'true'
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          TAG: ${{ steps.ref.outputs.tag }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE" image \
-            --format cyclonedx --output /out/sbom.cdx.json "${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}"
-          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json \
-            "${{ steps.ref.outputs.image }}@${{ steps.push.outputs.digest }}"
+            --format cyclonedx --output /out/sbom.cdx.json "$IMAGE:$TAG"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$IMAGE@$DIGEST"
       - name: Attest build provenance (SLSA)
         if: steps.exists.outputs.published != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -285,6 +385,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # no job pushes with git: don't leave the token in .git/config
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
@@ -292,9 +394,11 @@ jobs:
         with:
           cosign-release: v3.1.1
       - name: Log in to ghcr.io
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Package and push (new versions only)
         run: ./scripts/publish-charts.sh "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
       - name: Sign every chart pushed in this run (keyless, by digest)
@@ -319,11 +423,15 @@ jobs:
       packages: read         # in case a new package is still private
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # no job pushes with git: don't leave the token in .git/config
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.1
       - name: Log in to ghcr.io (read only)
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Only this repository's workflow, on a version tag, may have signed
         env:
           GH_TOKEN: ${{ github.token }}

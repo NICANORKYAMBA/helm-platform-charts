@@ -1,11 +1,16 @@
 # Pinning to digests and SHAs stops silent changes; Dependabot keeps the pins current.
 # Every update arrives as a pull request, so it runs through the same scans and tests.
+# cooldown: a release is only proposed once it is 7 days old. Hijacked packages and actions
+# (tj-actions/changed-files, the npm debug/chalk takeover) were found and pulled within days,
+# so waiting a week keeps most of them out. Security updates are not delayed (docs/21).
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -14,6 +19,8 @@ updates:
     directories: [/apps/backend-api, /apps/node-api]
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     # Digest and patch updates only. A new runtime (Node 22 -> 26, Python 3.11 -> 3.15)
     # changes behaviour and support dates, so it is planned and tested on purpose.
     ignore:
@@ -24,3 +31,5 @@ updates:
     directory: /apps/backend-api
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
