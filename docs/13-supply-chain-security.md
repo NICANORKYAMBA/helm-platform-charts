@@ -245,6 +245,26 @@ The workflow token is not allowed to delete packages. That is deliberate: a comp
 
 The other half of the answer is policy as code ([chapter 14](14-policy-as-code.md)). The cluster now admits **only** images signed by this workflow, so a stray unsigned image can't be deployed even if it exists.
 
+### 6.5 `v0.4.0`: the same gap, in the chart job
+
+The images of `v0.4.0` published, signed and attested cleanly. The chart job pushed all four charts, signed `platform-lib`, and then GHCR refused the signature upload for `backend-api` (`MANIFEST_BLOB_UNKNOWN: blob unknown to registry`), so the job stopped there. That left `backend-api`, `node-api` and `platform` 0.4.0 in the registry **without a signature**.
+
+Section 6.1's fix had been made for images only. For charts, two things would have hidden the problem:
+
+1. A rerun would have found all four versions already published, skipped them, **signed nothing and passed**.
+2. The `verify` job treated an unsigned chart as one "published before signing was added" and printed a notice, not an error.
+
+So a rerun would have ended green with three unsigned charts. The fixes, in the same PR as the next version:
+
+| Fix | Why |
+|---|---|
+| `publish-charts.sh` skips an existing chart only if it carries this workflow's signature (`SIGNER_IDENTITY`, set in CI). Otherwise the job fails | The images' fail-closed rule (6.1), now for charts too. Tested against GHCR: `platform-lib` 0.4.0 skipped, `backend-api` 0.4.0 refused, exit 1 |
+| `cosign sign` retries up to 3 times, 20 s then 40 s apart | Signing the same digest again is safe; GHCR's refusals have been intermittent every time |
+| `verify` fails on any unsigned chart | No release names a pre-signing chart version any more, so the notice could only ever hide a real problem |
+| Charts released again as **0.4.1**, the tag `v0.4.0` left where it is | A published version is never overwritten, and signing the 0.4.0 charts now would vouch for bytes nobody can prove CI built (`helm package` isn't reproducible) |
+
+The unsigned 0.4.0 charts stay in the registry, and `cosign verify` correctly rejects them. Use 0.4.1. The 1.2.0 images were signed by `v0.4.0` and are not rebuilt: the publish job sees this workflow's signature and skips them.
+
 ## 7. What this does not cover yet
 
 | Gap | Covered by |
