@@ -142,11 +142,13 @@ Two more decisions keep the exception from being borrowed:
 
 ## 4. The pipeline
 
-[`tekton/build-scan-push.yaml`](../tekton/build-scan-push.yaml) is a Task with five steps in one pod, sharing an `emptyDir`:
+[`tekton/build-scan-push.yaml`](../tekton/build-scan-push.yaml) is a Task with seven steps in one pod, sharing an `emptyDir` (the two source scans were added in [chapter 21](21-application-security.md)):
 
 | Step | Image (pinned by digest) | Runs as | Does |
 |---|---|---|---|
 | clone | `alpine/git:v2.56.1` | 65532 | fetches one revision (`--depth 1`), records the commit as a result |
+| secret-scan | `zricethezav/gitleaks:v8.30.1` | 65532 | gitleaks on the source tree; a credential stops the build (chapter 21) |
+| sast | `semgrep/semgrep:1.189.0` | 65532 | the repository's own Semgrep rules (`appsec/semgrep/`), no network needed (chapter 21) |
 | build | `moby/buildkit:v0.35.2-rootless` | 1000 | builds to a **tarball**, with OCI labels for source and revision. Nothing is pushed |
 | scan | `aquasec/trivy:0.76.2` | 65532 | the same gate as GitHub CI: fixable High/Critical vulnerabilities, and secrets |
 | push | `crane` (`debug` tag, commit `8a72a42`) | 65532 | pushes the tarball over HTTPS as `<repo>:<short commit>`, records `IMAGE_URL` and `IMAGE_DIGEST` |

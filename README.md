@@ -4,7 +4,7 @@
 
 Helm charts for onboarding services onto a Kubernetes platform the same way every time. A **library chart** holds the templates, each **service chart** is just values, and an **umbrella chart** deploys the services together as **subchart dependencies**. A shared **values schema** and template checks act as guardrails, so an unsafe or mistyped release is refused before it reaches the cluster. CI tests every change, scans the images, publishes **signed** charts and images with **SBOMs and SLSA provenance** to an **OCI registry**, and **Argo CD** deploys pinned versions with an ApplicationSet.
 
-**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 20 chapters from Helm basics and GitOps through supply chain security, policy, secrets, in-cluster CI, observability, runtime security, disaster recovery and compliance, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
+**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 21 chapters from Helm basics and GitOps through supply chain security, policy, secrets, in-cluster CI, observability, runtime security, disaster recovery, compliance and application security, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
 
 ## Layout
 
@@ -23,6 +23,8 @@ environments/
 gitops/                         Argo CD AppProject, OCI repository and ApplicationSet; platform-owned
                                 namespaces, SecretStores, team access and CI ServiceAccount
 scripts/publish-charts.sh       package all charts in dependency order and push to an OCI registry
+scripts/appsec-scan.sh          the application security gates; check-suppressions.py governs their skips (docs/21)
+appsec/                         custom Semgrep rules with their tests, and the ZAP rules file (docs/21)
 apps/                           the two sample services and their Dockerfiles
 tests/run-tests.sh              lint, render and guardrail tests
 tests/slo-tests.sh              promtool unit tests for the SLO recording rules and burn-rate alerts
@@ -31,16 +33,17 @@ tests/*-restore-test.sh         restore the newest etcd, Vault and Harbor DB bac
 tests/velero-drill.sh           back up, delete and restore a namespace; verify its data (docs/19)
 tests/node-failure-drill.sh     power off a node, record what Kubernetes does, recover (docs/19)
 tests/compliance-tests.sh       prove each compliance control on the live cluster, then gate the CIS scan (docs/20)
+tests/appsec-tests.sh           each appsec gate must fail on a planted problem (docs/21)
 incident-response/              quarantine a pod, collect evidence, rotate its secrets (docs/18)
-tekton/                         in-cluster pipeline: build, scan, push to Harbor, signed by Chains (docs/16)
+tekton/                         in-cluster pipeline: scan the source, build, scan, push to Harbor, signed by Chains (docs/16, 21)
 cluster/                        installs for Vault, ESO, Tekton, Chains, Harbor, the monitoring stack, Falco, backups
                                 (cluster/dr: S3 store, etcd and Vault backup jobs, Velero), Kyverno values, and
                                 cluster/compliance: CIS scan, exception register, node hardening, audit policy
 policies/                       Kyverno policies (signed images; CI pod security)
 docs/                           the learning guide, and the solution to its exercise
 Makefile                        shortcuts: make help
-.github/workflows/charts.yml    CI: tests, kubeconform, kind install with helm test,
-                                upgrade and rollback; publish to ghcr.io on v* tags
+.github/workflows/charts.yml    CI: tests, appsec gates and CodeQL, kubeconform, kind install with helm test
+                                and a ZAP scan, upgrade and rollback; publish to ghcr.io on v* tags
 ```
 
 ## How onboarding works
@@ -187,12 +190,21 @@ make node-failure-drill       # disruptive: power off minikube-m02, then recover
 
 ## Compliance
 
-The cluster is scanned against the CIS Kubernetes Benchmark (kube-bench, CIS 2.0) and hardened until only two FAILs remain, both in an exception register with a reason, evidence, an owner and a review date. A gate fails on any new FAIL, an expired exception or a stale one. Secrets are encrypted at rest (verified by reading etcd directly), the API server keeps an audit log that records RBAC changes in full and never a Secret's value, the API server verifies the kubelets' certificates, every namespace has a Pod Security level (privileged only where named, with the reason), and NetworkPolicies keep every other namespace away from Harbor's database. See [chapter 20](docs/20-compliance.md), with 13 findings and four runbooks.
+The cluster is scanned against the CIS Kubernetes Benchmark (kube-bench, CIS 2.0) and hardened until only two FAILs remain, both in an exception register with a reason, evidence, an owner and a review date. A gate fails on any new FAIL, an expired exception or a stale one. Secrets are encrypted at rest (verified by reading etcd directly), the API server keeps an audit log that records RBAC changes in full and never a Secret's value, the API server verifies the kubelets' certificates, every namespace has a Pod Security level (privileged only where named, with the reason), and NetworkPolicies keep every other namespace away from Harbor's database. See [chapter 20](docs/20-compliance.md), with 16 findings and four runbooks.
 
 ```bash
 make cis                      # CIS scan of every node; JSON evidence in ~/compliance-reports
 make compliance               # harden the nodes, label namespaces, Harbor NetworkPolicies (re-run after minikube start)
 make compliance-test          # 25 checks against the live cluster, ending with the CIS gate
+```
+
+## Application security
+
+Every push runs five gates on the source, each a scanner pinned by digest that fails the build: gitleaks on the working tree and every commit in the history, Semgrep with seven registry packs and three rules written for mistakes this code actually made, zizmor on the CI workflows, Checkov on the Dockerfiles and rendered charts, and Trivy on a hashed lock file. CodeQL reports to the Security tab, and OWASP ZAP scans both apps running on kind, where any warning fails the job. Reading the code found six problems no scanner reported, including an unauthenticated request that restarted the pod; all are fixed, and the patterns have rules. Each gate is tested on a planted problem (Checkov's GitHub Actions scan passed while scanning nothing), and every suppression needs a reason and a review date. The in-cluster Tekton build scans the source before it builds. See [chapter 21](docs/21-application-security.md), with 14 findings and four runbooks.
+
+```bash
+make appsec                   # gitleaks, Semgrep, zizmor, Checkov, Trivy fs on the repository (GATES="sast" for one)
+make appsec-test              # each gate must fail on a planted problem; every suppression justified
 ```
 
 ## GitOps
@@ -283,7 +295,15 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - `tests/compliance-tests.sh` 25/25: all 69 Secrets in etcd are secretbox ciphertext, a RoleBinding, a Secret read and an `exec` each found in the audit log, a canary Secret's value in no audit file, kubelets serving CA-signed certificates, every namespace labelled, Harbor's database and Redis refused from another namespace while a full Tekton run (push and Chains signature), the database backup and its restore test (11/11) still pass
 - audit log tuned from ~1.4 GiB to ~239 MiB a day; the CIS rotation flags pass but hold ~4½ days, so 30-day retention needs shipping off the node
 
-CI repeats the tests on every push, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test`, upgrades and rolls back.
+Application security, 31 December 2026 (gitleaks 8.30.1, Semgrep 1.189.0, zizmor 1.34.0, Checkov 3.4.20, Trivy 0.76.2, ZAP 2.17.1):
+
+- first scan of `main`: Semgrep 1 finding, zizmor 4 high and 6 medium, Checkov 60 failures (most of them three checks wrong for Helm), ZAP 5 and 6 warnings; gitleaks and Trivy clean, but 6 of 9 Python packages were unpinned and invisible to Trivy
+- after: every gate passes (Semgrep 277 rules on 175 files, 0 findings; zizmor 0; Checkov 0 failures, each skip with a reason and review date; ZAP 0 warnings on both apps)
+- the custom Semgrep rules find the 3 original problems on `main` and nothing on the fixed code; their own tests pass 3/3
+- `tests/appsec-tests.sh` 12/12; its first run found the secrets gate passing on a leak in the history (bash ignores `set -e` in a function called from `if`)
+- the ZAP gate fails the original node-api (exit 2, 5 warnings) and passes the fixed one; every drill endpoint answers 404 unless turned on
+
+CI repeats the tests on every push, runs the application security gates and CodeQL, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test` and a ZAP scan, upgrades and rolls back.
 
 ## Licence
 
