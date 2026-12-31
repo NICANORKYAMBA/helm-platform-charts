@@ -1,0 +1,35 @@
+# Health of the log pipeline itself, in Prometheus (docs/22 section 5.3). The SIEM can't alert on
+# its own absence: if Loki is down, so is the ruler that would page. Prometheus watches from outside.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: log-pipeline
+  namespace: logging
+spec:
+  groups:
+    - name: log-pipeline
+      rules:
+        - alert: LokiDown
+          expr: kube_statefulset_status_replicas_ready{namespace="logging", statefulset="loki"} < 1
+          for: 5m
+          labels: {severity: critical, team: platform-security}
+          annotations:
+            summary: "Loki has no ready replica: logs are not stored and SIEM rules are not running"
+            runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-g-log-pipeline-silent"
+        - alert: LogShipperNotOnEveryNode
+          expr: |
+            kube_daemonset_status_desired_number_scheduled{namespace="log-shipper", daemonset="alloy"}
+              - kube_daemonset_status_number_ready{namespace="log-shipper", daemonset="alloy"} > 0
+          for: 10m
+          labels: {severity: critical, team: platform-security}
+          annotations:
+            summary: "Alloy isn't ready on {{ $value }} node(s): those nodes' logs aren't collected"
+            runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-g-log-pipeline-silent"
+        - alert: LogShipperDroppingEntries
+          expr: sum by (pod, reason) (rate(loki_write_dropped_entries_total{namespace="log-shipper"}[10m])) > 0
+          for: 10m
+          labels: {severity: warning, team: platform-security}
+          annotations:
+            summary: "{{ $labels.pod }} is dropping log entries ({{ $labels.reason }})"
+            description: "Loki refused them or couldn't be reached after retries. Those lines are lost."
+            runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-g-log-pipeline-silent"

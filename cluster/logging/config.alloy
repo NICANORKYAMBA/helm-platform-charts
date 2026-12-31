@@ -1,0 +1,168 @@
+// Grafana Alloy pipeline: every node ships its own logs to Loki (docs/22 section 3).
+// One Alloy pod per node (DaemonSet). Each reads files from its node only:
+//   1. container logs   /var/log/pods/<namespace>_<pod>_<uid>/<container>/N.log  (every node)
+//   2. API audit log    /var/log/kubernetes/audit/audit.log                       (control plane)
+// Falco's events are container logs (JSON on stdout), so they arrive through 1 and get their own
+// labels below. Labels stay few and bounded (namespace, pod, container, node, job, and Falco's
+// priority): Loki indexes labels, not text, and every label value combination is a new stream.
+
+// ---- 1. Container logs ---------------------------------------------------------------------
+
+// The pods on THIS node. The field selector makes the API server filter, so each Alloy pod only
+// watches its own node's pods (NODE_NAME comes from the downward API, alloy-values.yaml).
+discovery.kubernetes "pods" {
+  role = "pod"
+  selectors {
+    role  = "pod"
+    field = "spec.nodeName=" + sys.env("NODE_NAME")
+  }
+}
+
+discovery.relabel "pods" {
+  targets = discovery.kubernetes.pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_node_name"]
+    target_label  = "node"
+  }
+  rule {
+    target_label = "job"
+    replacement  = "kubernetes-pods"
+  }
+  // the kubelet's file layout: /var/log/pods/<ns>_<pod>_<uid>/<container>/<restart>.log
+  rule {
+    source_labels = ["__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+    separator     = "/"
+    target_label  = "__path__"
+    replacement   = "/var/log/pods/*$1/*.log"
+  }
+}
+
+local.file_match "pods" {
+  path_targets = discovery.relabel.pods.output
+}
+
+loki.source.file "pods" {
+  targets    = local.file_match.pods.targets
+  forward_to = [loki.process.pods.receiver]
+}
+
+loki.process "pods" {
+  // containerd writes "<time> <stream> <F|P> <line>"; this takes the time as the entry's
+  // timestamp and joins lines the runtime split (P = partial). It adds stream=stdout|stderr.
+  stage.cri { }
+
+  // Loki refuses lines older than 7 days (reject_old_samples), and a fresh Alloy starts by
+  // reading every file on the node, months of it. Dropped here, they are counted as a decision
+  // (loki_process_dropped_lines_total{reason="older_than_7d"}), not as failed sends that would
+  // trip LogShipperDroppingEntries.
+  stage.drop {
+    older_than          = "168h"
+    drop_counter_reason = "older_than_7d"
+  }
+  // loki.source.file labels each line with its file path: a new stream for every container
+  // restart (0.log, 1.log ...). The pod and container labels already say where it came from.
+  stage.label_drop {
+    values = ["filename"]
+  }
+
+  // Redact credentials before they are stored. A log store is read by more people than the
+  // secrets it would otherwise copy (docs/22 section 4). stage.replace overwrites every capture group,
+  // so only the value is captured: (?:...) keeps the key in place.
+  stage.replace {
+    expression = "(?i)(?:authorization:\\s*bearer\\s+)([A-Za-z0-9\\-._~+/]+=*)"
+    replace    = "<redacted>"
+  }
+  stage.replace {
+    expression = "(?i)(?:\"?(?:password|passwd|secret|token|api[_-]?key|client[_-]?secret)\"?\\s*[:=]\\s*\"?)([^\\s\",}&]+)"
+    replace    = "<redacted>"
+  }
+  stage.replace {
+    expression = "((?:AKIA|ASIA)[0-9A-Z]{16})"
+    replace    = "<redacted-aws-key>"
+  }
+  stage.replace {
+    expression = "(eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})"
+    replace    = "<redacted-jwt>"
+  }
+
+  // Falco's events: one JSON object per line. Its priority becomes a label (8 possible values,
+  // so the index stays small), the rule name structured metadata (searchable, not indexed).
+  stage.match {
+    selector = "{namespace=\"falco\", container=\"falco\"}"
+
+    stage.json {
+      expressions = {priority = "priority", rule = "rule", hostname = "hostname"}
+    }
+    stage.labels {
+      values = {priority = ""}
+    }
+    stage.structured_metadata {
+      values = {rule = ""}
+    }
+    stage.static_labels {
+      values = {job = "falco"}
+    }
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
+// ---- 2. Kubernetes API audit log -----------------------------------------------------------
+
+// Only the control-plane node has this file; on the others the glob matches nothing.
+local.file_match "audit" {
+  path_targets = [{
+    "__path__" = "/var/log/kubernetes/audit/audit*.log",
+    "job"      = "kube-audit",
+    "node"     = sys.env("NODE_NAME"),
+  }]
+}
+
+loki.source.file "audit" {
+  targets    = local.file_match.audit.targets
+  forward_to = [loki.process.audit.receiver]
+}
+
+loki.process "audit" {
+  // Each line is one JSON audit event. Its timestamp is when the API server received the
+  // request, not when Alloy read the line, so a backlog still lands at the right time.
+  stage.json {
+    expressions = {ts = "requestReceivedTimestamp"}
+  }
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339Nano"
+  }
+  stage.drop {
+    older_than          = "168h"
+    drop_counter_reason = "older_than_7d"
+  }
+  stage.label_drop {
+    values = ["filename"]
+  }
+  // No other labels: user, verb and resource have too many values to index. The detections
+  // parse them at query time (| json), which is what LogQL is built for.
+  forward_to = [loki.write.loki.receiver]
+}
+
+// ---- Out to Loki ---------------------------------------------------------------------------
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki.logging.svc.cluster.local:3100/loki/api/v1/push"
+  }
+  external_labels = {cluster = "lab"}
+}

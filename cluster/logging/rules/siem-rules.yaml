@@ -1,0 +1,191 @@
+# SIEM detections: LogQL alerting rules run by the Loki ruler every minute (docs/22 section 5).
+# Alerts go to the same Alertmanager as the SLO and Falco alerts; severity picks the route
+# (critical pages, the rest open tickets). Each rule names the MITRE ATT&CK technique it detects
+# and its runbook in docs/22.
+#
+# Tuned on the lab's own audit log (13 hours, 48,706 events, docs/22 section 5.1): every rule was
+# silent on that baseline except where noted. An allowlist entry is a decision: it says who, and
+# docs/22 says why.
+#
+# Field extraction: `| json name="path"` pulls only the fields a rule needs. Audit events are
+# parsed at query time; none of these fields is a Loki label (too many values to index).
+groups:
+  - name: siem-kubernetes-audit
+    interval: 1m
+    rules:
+      # Listing Secrets across all namespaces is how an attacker with a stolen token collects
+      # credentials in one call. Controllers do it all the time; people and unknown identities don't.
+      - alert: KubeSecretsListedClusterWide
+        expr: |
+          sum by (user) (count_over_time({job="kube-audit"}
+            | json verb="verb", resource="objectRef.resource", ns="objectRef.namespace", user="user.username", code="responseStatus.code"
+            | resource="secrets" | verb=~"list|watch" | ns="" | code=~"2.."
+            | user!~"system:(kube-controller-manager|apiserver)|system:serviceaccount:(monitoring:monitoring-kube-prometheus-operator|monitoring:monitoring-kube-state-metrics|external-secrets:external-secrets|argocd:argocd-application-controller|ingress-nginx:ingress-nginx|tekton-pipelines:tekton-pipelines-controller|velero:velero-server)"
+            [5m])) > 0
+        labels:
+          severity: warning
+          team: platform-security
+          mitre: T1552.007
+        annotations:
+          summary: "{{ $labels.user }} listed Secrets in every namespace"
+          description: "{{ $value }} cluster-wide Secret list/watch request(s) in 5 minutes by an identity that isn't an allowlisted controller."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-a-secrets-listed-cluster-wide"
+
+      # A shell in a running container (kubectl exec / attach). Normal for people debugging, so a
+      # ticket, not a page: the record says who, which pod and when. kubectl uses a websocket, so
+      # the API logs it as get (code 101), once when it starts and once when it ends: only the start counts.
+      - alert: KubePodExec
+        expr: |
+          sum by (user, ns, pod) (count_over_time({job="kube-audit"}
+            | json stage="stage", subresource="objectRef.subresource", ns="objectRef.namespace", pod="objectRef.name", user="user.username"
+            | subresource=~"exec|attach" | stage="ResponseStarted"
+            [5m])) > 0
+        labels:
+          severity: warning
+          team: platform-security
+          mitre: T1609
+        annotations:
+          summary: "{{ $labels.user }} opened a shell in {{ $labels.ns }}/{{ $labels.pod }}"
+          description: "kubectl exec or attach into a running container. Check it was planned work; KubeExecFollowedByRuntimeAlert pages if Falco also flags that pod."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-b-pod-exec"
+
+      # Binding cluster-admin hands over the whole cluster. Done by a person, it is either a
+      # mistake or privilege escalation; Helm charts that do it get noticed too, which is intended.
+      - alert: KubeClusterAdminGranted
+        expr: |
+          sum by (user, name) (count_over_time({job="kube-audit"}
+            | json verb="verb", resource="objectRef.resource", name="objectRef.name", user="user.username", role="requestObject.roleRef.name", code="responseStatus.code"
+            | resource=~"clusterrolebindings|rolebindings" | verb=~"create|update" | role="cluster-admin" | code=~"2.."
+            | user!="system:apiserver"
+            [5m])) > 0
+        labels:
+          severity: critical
+          team: platform-security
+          mitre: T1098.006
+        annotations:
+          summary: "{{ $labels.user }} bound cluster-admin ({{ $labels.name }})"
+          description: "A RoleBinding or ClusterRoleBinding to cluster-admin was created or changed."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-c-cluster-admin-granted"
+
+      # Many refusals for one identity in a short time: someone exploring what a token can do
+      # (kubectl auth can-i --list, or trying resources one by one). The kube-system controllers
+      # are excluded: they hit 403s briefly while a namespace is being deleted (baseline: 39 in 13 h).
+      - alert: KubeForbiddenBurst
+        expr: |
+          sum by (user) (count_over_time({job="kube-audit"}
+            | json user="user.username", code="responseStatus.code"
+            | code="403"
+            | user!~"system:(kube-scheduler|kube-controller-manager)|system:serviceaccount:kube-system:.+"
+            [5m])) >= 10
+        labels:
+          severity: warning
+          team: platform-security
+          mitre: T1613
+        annotations:
+          summary: "{{ $labels.user }} was refused {{ $value }} times in 5 minutes"
+          description: "A burst of 403 Forbidden for one identity: permission probing with a stolen or over-shared credential, or a broken deploy."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-d-forbidden-burst"
+
+      # Requests that carry no credentials at all. The health endpoints are dropped by the audit
+      # policy, so anything left is someone trying the API without logging in. Baseline: none.
+      - alert: KubeAnonymousRequest
+        expr: |
+          sum by (src) (count_over_time({job="kube-audit"}
+            | json user="user.username", src="sourceIPs[0]"
+            | user="system:anonymous"
+            [5m])) > 0
+        labels:
+          severity: warning
+          team: platform-security
+          mitre: T1613
+        annotations:
+          summary: "Unauthenticated API requests from {{ $labels.src }}"
+          description: "{{ $value }} anonymous request(s) in 5 minutes."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-d-forbidden-burst"
+
+      # A service account token belongs inside the cluster. Used from anywhere else, it was
+      # copied out of a pod or a Secret. Pods reach the API from the pod network or, when kube-proxy
+      # masquerades them, from a node's address. Lab values: pods 10.244.0.0/16, nodes 192.168.49.2-254;
+      # 192.168.49.1 is the host (outside). Baseline: none.
+      - alert: KubeServiceAccountTokenUsedOutsideCluster
+        expr: |
+          sum by (user, src) (count_over_time({job="kube-audit"}
+            | json user="user.username", src="sourceIPs[0]"
+            | user=~"system:serviceaccount:.+"
+            | src!=ip("10.244.0.0/16") | src!=ip("192.168.49.2-192.168.49.254") | src!=ip("127.0.0.1")
+            [5m])) > 0
+        labels:
+          severity: critical
+          team: platform-security
+          mitre: T1550.001
+        annotations:
+          summary: "{{ $labels.user }}'s token used from {{ $labels.src }}"
+          description: "A service account token was used from outside the pod and node networks."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-e-token-used-outside-cluster"
+
+      # Removing the guardrails before acting: deleting admission webhooks or Kyverno policies, or
+      # the security tooling itself (Falco, the log pipeline, Kyverno). Namespace deletion cleans up
+      # policies through the namespace controller, which is excluded. Baseline: none besides that.
+      - alert: KubeSecurityControlTampered
+        expr: |
+          sum by (user, resource, ns, name) (count_over_time({job="kube-audit"}
+            | json verb="verb", resource="objectRef.resource", ns="objectRef.namespace", name="objectRef.name", user="user.username", code="responseStatus.code"
+            | verb=~"delete|deletecollection" | code=~"2.."
+            | user!~"system:serviceaccount:kube-system:(namespace-controller|generic-garbage-collector)"
+            | resource=~"validatingwebhookconfigurations|mutatingwebhookconfigurations|validatingadmissionpolicies|validatingadmissionpolicybindings|clusterpolicies|policies"
+              or (resource="namespaces" and name=~"falco|log-shipper|logging|kyverno")
+              or (ns=~"falco|log-shipper|logging|kyverno" and resource=~"daemonsets|deployments|statefulsets|configmaps")
+            [5m])) > 0
+        labels:
+          severity: critical
+          team: platform-security
+          mitre: T1562.001
+        annotations:
+          summary: "{{ $labels.user }} deleted {{ $labels.resource }} {{ $labels.ns }}/{{ $labels.name }}"
+          description: "A security control (admission webhook, policy, or Falco / Kyverno / the log pipeline) was deleted."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-f-security-control-tampered"
+
+      # The audit log must never go quiet: the API server always has traffic, so silence means
+      # auditing was turned off, the file was moved, or the shipper broke. Either way the SIEM is blind.
+      - alert: KubeAuditLogSilent
+        expr: |
+          absent_over_time({job="kube-audit"}[10m])
+        labels:
+          severity: critical
+          team: platform-security
+          mitre: T1562.008
+        annotations:
+          summary: "No API audit events for 10 minutes"
+          description: "Audit logging stopped, or Alloy on the control plane can't read or send it."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-g-log-pipeline-silent"
+
+  # Correlation: two sources about the same pod. Each alone is a ticket; together they page.
+  - name: siem-correlation
+    interval: 1m
+    rules:
+      # Someone opened a shell in a pod AND Falco flagged suspicious activity in that pod within
+      # 15 minutes. Falco events without Kubernetes metadata (the copy seen by the other node's
+      # Falco, docs/18 finding 2) carry no pod name and drop out of the join.
+      # The join label is target_pod, not pod: Falco's events are the Falco pod's own log, so their
+      # stream already has pod=falco-xxxxx, and Loki renames an extracted label that clashes with a
+      # stream label (pod_extracted). Joining "on (pod)" then compared the Falco pod's name with the
+      # target's and never matched (docs/22 finding 6).
+      - alert: KubeExecFollowedByRuntimeAlert
+        expr: |
+          (sum by (target_pod) (count_over_time({job="kube-audit"}
+              | json stage="stage", subresource="objectRef.subresource", target_pod="objectRef.name"
+              | subresource=~"exec|attach" | stage="ResponseStarted"
+              [15m])) > 0)
+          and on (target_pod)
+          (sum by (target_pod) (count_over_time({job="falco", priority=~"Warning|Error|Critical|Alert|Emergency"}
+              | json target_pod="output_fields[\"k8s.pod.name\"]"
+              | target_pod!=""
+              [15m])) > 0)
+        labels:
+          severity: critical
+          team: platform-security
+          mitre: T1609
+        annotations:
+          summary: "Shell in {{ $labels.target_pod }}, then Falco alerts from the same pod"
+          description: "kubectl exec into the pod and a Falco warning or worse from it within 15 minutes. Treat as hands-on-keyboard until shown otherwise."
+          runbook_url: "docs/22-centralised-logging-and-siem.md#runbook-22-h-exec-followed-by-runtime-alert"

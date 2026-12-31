@@ -304,7 +304,7 @@ Runbook anchor: `#runbook-falco-alert`. Alert labels to read first: `rule`, `k8s
 
 ## 6. What this doesn't cover yet
 
-- **API audit logging** (finding 15), and shipping Falco and audit events to a SIEM with retention. Falco's log in a pod lasts only as long as the pod.
+- **API audit logging** (finding 15), and shipping Falco and audit events to a SIEM with retention. Falco's log in a pod lasts only as long as the pod. Audit logging arrived in chapter 20; [chapter 22](22-centralised-logging-and-siem.md) ships both to Loki and correlates them: a shell opened in a pod and a Falco alert from that pod page together, with who opened it.
 - **Prevention** at runtime, as opposed to detection: seccomp profiles tighter than `RuntimeDefault`, and a read-only `/tmp` where the app allows it. An image without a shell would make "shell in workload" impossible rather than merely detected (finding 9's follow-up is the first step).
 - **Automated response** (for example, Falco Talon quarantining on a CRITICAL rule). It needs very low false-positive rates first, and finding 9 shows why.
 - Node compromise, container escapes and cluster-admin compromise: here the attacker stays inside one restricted pod.

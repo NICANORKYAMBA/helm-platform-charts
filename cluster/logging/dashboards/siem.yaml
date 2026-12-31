@@ -1,0 +1,327 @@
+# Grafana dashboard for the SIEM (docs/22 section 5.4): the audit log and Falco, side by side.
+# Loaded by the Grafana sidecar (label grafana_dashboard=1). Apply: cluster/logging/install.sh
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-siem-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  platform-siem.json: |
+    {
+     "uid": "platform-siem",
+     "title": "Platform / SIEM",
+     "tags": [
+      "siem",
+      "security",
+      "platform"
+     ],
+     "timezone": "browser",
+     "schemaVersion": 39,
+     "version": 1,
+     "refresh": "1m",
+     "time": {
+      "from": "now-6h",
+      "to": "now"
+     },
+     "panels": [
+      {
+       "id": 1,
+       "title": "API audit events per minute, by verb",
+       "type": "timeseries",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Everything the audit policy records (docs/20 section 4). A flat line here is KubeAuditLogSilent.",
+       "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "sum by (verb) (count_over_time({job=\"kube-audit\"} | json verb=\"verb\", resource=\"objectRef.resource\", subresource=\"objectRef.subresource\", ns=\"objectRef.namespace\", name=\"objectRef.name\", user=\"user.username\", code=\"responseStatus.code\", src=\"sourceIPs[0]\", stage=\"stage\" [1m]))",
+         "legendFormat": "{{verb}}",
+         "queryType": "range"
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "custom": {
+          "stacking": {
+           "mode": "normal"
+          },
+          "drawStyle": "bars",
+          "fillOpacity": 80
+         }
+        },
+        "overrides": []
+       }
+      },
+      {
+       "id": 2,
+       "title": "Falco events by priority (5 min)",
+       "type": "timeseries",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Runtime detections (docs/18). Warning and above also reach Alertmanager through Falcosidekick.",
+       "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "sum by (priority) (count_over_time({job=\"falco\"} [5m]))",
+         "legendFormat": "{{priority}}",
+         "queryType": "range"
+        }
+       ],
+       "fieldConfig": {
+        "defaults": {
+         "custom": {
+          "stacking": {
+           "mode": "normal"
+          },
+          "drawStyle": "bars",
+          "fillOpacity": 80
+         }
+        },
+        "overrides": []
+       }
+      },
+      {
+       "id": 3,
+       "title": "Refused requests (403) by identity",
+       "type": "timeseries",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "KubeForbiddenBurst fires at 10 in 5 minutes for one identity outside kube-system.",
+       "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "sum by (user) (count_over_time({job=\"kube-audit\"} | json verb=\"verb\", resource=\"objectRef.resource\", subresource=\"objectRef.subresource\", ns=\"objectRef.namespace\", name=\"objectRef.name\", user=\"user.username\", code=\"responseStatus.code\", src=\"sourceIPs[0]\", stage=\"stage\" | code=\"403\" [5m]))",
+         "legendFormat": "{{user}}",
+         "queryType": "range"
+        }
+       ]
+      },
+      {
+       "id": 4,
+       "title": "Log volume by namespace (bytes per 5 min)",
+       "type": "timeseries",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Who writes the most. A sudden jump is either an incident or a noisy deploy; either way it costs storage.",
+       "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "sum by (namespace) (bytes_over_time({job=\"kubernetes-pods\"} [5m]))",
+         "legendFormat": "{{namespace}}",
+         "queryType": "range"
+        }
+       ]
+      },
+      {
+       "id": 5,
+       "title": "Shells into pods (exec / attach)",
+       "type": "logs",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Every kubectl exec and attach: who, which pod, from where (KubePodExec).",
+       "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "{job=\"kube-audit\"} | json verb=\"verb\", resource=\"objectRef.resource\", subresource=\"objectRef.subresource\", ns=\"objectRef.namespace\", name=\"objectRef.name\", user=\"user.username\", code=\"responseStatus.code\", src=\"sourceIPs[0]\", stage=\"stage\" | subresource=~\"exec|attach\" | stage=\"ResponseStarted\" | line_format \"{{.user}} -> {{.ns}}/{{.name}} from {{.src}}\""
+        }
+       ],
+       "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+       }
+      },
+      {
+       "id": 6,
+       "title": "Secret access by people and unknown identities",
+       "type": "logs",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Metadata only: the audit policy never records Secret bodies.",
+       "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "{job=\"kube-audit\"} | json verb=\"verb\", resource=\"objectRef.resource\", subresource=\"objectRef.subresource\", ns=\"objectRef.namespace\", name=\"objectRef.name\", user=\"user.username\", code=\"responseStatus.code\", src=\"sourceIPs[0]\", stage=\"stage\" | resource=\"secrets\" | user!~\"system:.+\" | line_format \"{{.user}} {{.verb}} secrets {{.ns}}/{{.name}} ({{.code}}) from {{.src}}\""
+        }
+       ],
+       "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+       }
+      },
+      {
+       "id": 7,
+       "title": "Changes to access control (RBAC, webhooks, policies)",
+       "type": "logs",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Who changed the rules. RBAC changes carry the full request body in the audit log.",
+       "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "{job=\"kube-audit\"} | json verb=\"verb\", resource=\"objectRef.resource\", subresource=\"objectRef.subresource\", ns=\"objectRef.namespace\", name=\"objectRef.name\", user=\"user.username\", code=\"responseStatus.code\", src=\"sourceIPs[0]\", stage=\"stage\" | resource=~\"roles|rolebindings|clusterroles|clusterrolebindings|validatingwebhookconfigurations|mutatingwebhookconfigurations|clusterpolicies|policies\" | verb=~\"create|update|patch|delete|deletecollection\" | user!~\"system:.+\" | line_format \"{{.user}} {{.verb}} {{.resource}} {{.ns}}/{{.name}} ({{.code}})\""
+        }
+       ],
+       "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+       }
+      },
+      {
+       "id": 8,
+       "title": "Falco: warning and above",
+       "type": "logs",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Click a line for the parsed fields (pod, namespace, command, image).",
+       "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "{job=\"falco\", priority=~\"Warning|Error|Critical|Alert|Emergency\"} | json | line_format \"{{.priority}} {{.rule}}: {{.output}}\""
+        }
+       ],
+       "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+       }
+      },
+      {
+       "id": 9,
+       "title": "Service account tokens used from outside the cluster",
+       "type": "logs",
+       "datasource": {
+        "type": "loki",
+        "uid": "loki"
+       },
+       "description": "Should always be empty (KubeServiceAccountTokenUsedOutsideCluster). Lab networks: pods 10.244.0.0/16, nodes 192.168.49.2-254.",
+       "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 8
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "datasource": {
+          "type": "loki",
+          "uid": "loki"
+         },
+         "expr": "{job=\"kube-audit\"} | json verb=\"verb\", resource=\"objectRef.resource\", subresource=\"objectRef.subresource\", ns=\"objectRef.namespace\", name=\"objectRef.name\", user=\"user.username\", code=\"responseStatus.code\", src=\"sourceIPs[0]\", stage=\"stage\" | user=~\"system:serviceaccount:.+\" | src!=ip(\"10.244.0.0/16\") | src!=ip(\"192.168.49.2-192.168.49.254\") | src!=ip(\"127.0.0.1\") | line_format \"{{.user}} {{.verb}} {{.resource}} from {{.src}}\""
+        }
+       ],
+       "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+       }
+      }
+     ],
+     "description": "Kubernetes audit log and Falco in Loki (docs/22). The detections themselves are Loki ruler alerts in Alertmanager."
+    }

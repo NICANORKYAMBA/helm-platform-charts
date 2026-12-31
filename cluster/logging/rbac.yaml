@@ -1,0 +1,24 @@
+# Alloy's API access (docs/22 finding 2): list and watch pods, so each Alloy pod can find the pods
+# on its node and label their logs. Nothing else. The chart's default ClusterRole also grants
+# Secrets, ConfigMaps, Services, Ingresses, Events and the Prometheus Operator's objects.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: log-shipper-alloy
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: log-shipper-alloy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: log-shipper-alloy
+subjects:
+  - kind: ServiceAccount
+    name: alloy
+    namespace: log-shipper

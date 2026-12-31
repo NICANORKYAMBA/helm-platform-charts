@@ -426,7 +426,7 @@ Chapter 19's findings 3 (etcd not encrypted) and 22 (Harbor without Pod Security
 
 ## 8. What this doesn't cover yet
 
-- **Shipping the audit log off the node**: to a log store with 30+ days of retention and its own access control (section 4.2). And alerting on it: Falco's `k8saudit` plugin.
+- **Shipping the audit log off the node**: to a log store with 30+ days of retention and its own access control (section 4.2), and alerting on it. Done in [chapter 22](22-centralised-logging-and-siem.md): Loki keeps 30 days, and nine detection rules run over the audit log.
 - **KMS v2** instead of a key file on the node: in the lab that would mean Vault's transit engine as a KMS plugin.
 - **Encryption key rotation**, drilled: add a new key first, restart, rewrite every Secret, then remove the old key. The procedure is runbook 20-B; it hasn't been run.
 - **Egress NetworkPolicies** for Harbor, and NetworkPolicies for the other platform namespaces (Vault first: only ESO should reach it).

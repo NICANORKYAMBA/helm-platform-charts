@@ -4,7 +4,7 @@
 
 Helm charts for onboarding services onto a Kubernetes platform the same way every time. A **library chart** holds the templates, each **service chart** is just values, and an **umbrella chart** deploys the services together as **subchart dependencies**. A shared **values schema** and template checks act as guardrails, so an unsafe or mistyped release is refused before it reaches the cluster. CI tests every change, scans the images, publishes **signed** charts and images with **SBOMs and SLSA provenance** to an **OCI registry**, and **Argo CD** deploys pinned versions with an ApplicationSet.
 
-**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 21 chapters from Helm basics and GitOps through supply chain security, policy, secrets, in-cluster CI, observability, runtime security, disaster recovery, compliance and application security, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
+**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 22 chapters from Helm basics and GitOps through supply chain security, policy, secrets, in-cluster CI, observability, runtime security, disaster recovery, compliance, application security and a SIEM, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
 
 ## Layout
 
@@ -207,6 +207,16 @@ make appsec                   # gitleaks, Semgrep, zizmor, Checkov, Trivy fs on 
 make appsec-test              # each gate must fail on a planted problem; every suppression justified
 ```
 
+## Logging and SIEM
+
+Grafana Alloy on every node ships each container's log, Falco's events and the API server's audit log to Loki, which keeps 30 days. Credentials are redacted before anything is stored. Nine LogQL detections run every minute and alert through Alertmanager, each mapped to a MITRE ATT&CK technique with a runbook: Secrets listed cluster-wide, a shell in a pod, cluster-admin granted, permission probing, anonymous requests, a service account token used from outside the cluster, a security control deleted, the audit log going quiet, and a correlation of a shell with a Falco alert on the same pod. The rules were tuned on the cluster's own audit history, which turned up Grafana reading every Secret in the cluster, and are unit-tested in CI against synthetic attacks and their nearest legitimate look-alikes. Only Alloy may write logs and only Grafana may read them; nobody may delete them. Grafana signs none of these charts or images, so each chart is pinned by checksum and compared with its public source. See [chapter 22](docs/22-centralised-logging-and-siem.md), with 11 findings and eight runbooks.
+
+```bash
+make logging                  # verify both charts against their source, test the rules, install Loki, Alloy, dashboard
+make siem-rules-test          # each detection against synthetic attacks and look-alikes, in a throwaway Loki
+make siem-test                # real attacks on the cluster must reach Alertmanager; redaction, NetworkPolicy, no delete
+```
+
 ## GitOps
 
 `gitops/applicationset.yaml` creates one Argo CD Application per environment. Each takes the umbrella chart at a **pinned version from the registry** and its values from `environments/<env>.yaml` in this repository (multi-source). Dev syncs automatically with prune and self-heal; production is written to sync by hand. The `platform` AppProject limits the applications to this repository and its charts, to `platform-*` namespaces, and to a whitelist of namespaced kinds. See [chapter 9](docs/09-gitops-with-argo-cd.md).
@@ -293,7 +303,7 @@ Observability, 30 December 2026 (kube-prometheus-stack 96.13.1, Prometheus v3.17
 - node failure (power off a worker): stateless service down ~6 m 45 s because both replicas were on that node; Vault down until the node returned (node-local volume); recovered with the out-of-service taint and a Vault unseal; fsync'd data intact
 - CIS Kubernetes Benchmark 2.0 (kube-bench v0.17.0, image pinned by digest): FAIL 15 → 2, PASS 73 → 88, the 2 left accepted in the exception register; the first scan had silently run CIS 1.6 and created directories on the nodes
 - `tests/compliance-tests.sh` 25/25: all 69 Secrets in etcd are secretbox ciphertext, a RoleBinding, a Secret read and an `exec` each found in the audit log, a canary Secret's value in no audit file, kubelets serving CA-signed certificates, every namespace labelled, Harbor's database and Redis refused from another namespace while a full Tekton run (push and Chains signature), the database backup and its restore test (11/11) still pass
-- audit log tuned from ~1.4 GiB to ~239 MiB a day; the CIS rotation flags pass but hold ~4½ days, so 30-day retention needs shipping off the node
+- audit log tuned from ~1.4 GiB to ~239 MiB a day; the CIS rotation flags pass but hold ~4½ days, so 30-day retention needs shipping off the node (chapter 22 ships it to Loki)
 
 Application security, 31 December 2026 (gitleaks 8.30.1, Semgrep 1.189.0, zizmor 1.34.0, Checkov 3.4.20, Trivy 0.76.2, ZAP 2.17.1):
 
@@ -302,6 +312,14 @@ Application security, 31 December 2026 (gitleaks 8.30.1, Semgrep 1.189.0, zizmor
 - the custom Semgrep rules find the 3 original problems on `main` and nothing on the fixed code; their own tests pass 3/3
 - `tests/appsec-tests.sh` 12/12; its first run found the secrets gate passing on a leak in the history (bash ignores `set -e` in a function called from `if`)
 - the ZAP gate fails the original node-api (exit 2, 5 warnings) and passes the fixed one; every drill endpoint answers 404 unless turned on
+
+Logging and SIEM, 31 December 2026 (Loki 3.6.21, Alloy v1.23.0):
+
+- both charts' files identical to their public source commits; the rendered Loki release runs only the pinned Loki image
+- `tests/siem-rules-test.sh`: 9 rules healthy; with no logs only `KubeAuditLogSilent` fires; with 57 synthetic audit and 4 Falco events, exactly the 9 expected alerts fire and none of the look-alikes. Weakening one allowlist makes it fail
+- `tests/siem-tests.sh` 21/21: nothing firing before the attacks; six real attacks raise all eight expected alerts in Alertmanager within a minute, including the exec-plus-Falco correlation; a password, an AWS key and a bearer token printed by a pod are redacted in Loki; a pod in another namespace can't reach Loki; Grafana can; a delete request is refused
+- about 14,000 audit events and 51,000 container lines an hour, shipped within ~2 s; Loki 259 MiB, Alloy 102–190 MiB per node
+- found and fixed: Grafana's ClusterRole could read every Secret; Alloy's default RBAC the same; the correlation rule could never fire (a label clash the offline test missed); rescheduling Grafana onto the full control-plane node starved CoreDNS and broke DNS cluster-wide for ~11 minutes
 
 CI repeats the tests on every push, runs the application security gates and CodeQL, validates the rendered manifests with kubeconform, installs the charts on a kind cluster, runs `helm test` and a ZAP scan, upgrades and rolls back.
 

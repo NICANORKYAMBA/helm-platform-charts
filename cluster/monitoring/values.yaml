@@ -79,15 +79,30 @@ grafana:
     userKey: admin-user
     passwordKey: admin-password          # checkov:skip=CKV_SECRET_6: a key name in the Secret, not a password (docs/21)
   testFramework: {enabled: false}        # helm test pod (bats image, unpinned)
+  # Off the control-plane node when the worker has room. Rescheduled there (docs/22 finding 5), its
+  # ~450Mi pushed that 4 GiB node to its memory limit: CoreDNS, which runs there, stopped answering
+  # and every lookup in the cluster failed.
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
   persistence: {enabled: false}          # dashboards come from ConfigMaps, so nothing is lost on restart
   resources:
     requests: {cpu: 50m, memory: 192Mi}
     limits: {memory: 512Mi}             # 256Mi was OOMKilled twice during first-start migrations; ~160Mi after
   sidecar:
     image: {tag: 2.20.1, sha: 3260acaa04490c2dcab11f08040cf4267ee7212a4320d8e86f608ee51078ca42}
+    # ConfigMaps only. The chart's default (resource: both) also watches Secrets, which gave Grafana
+    # a ClusterRole to read every Secret in the cluster: the SIEM's first finding (docs/22 finding 3).
     dashboards:
       enabled: true
       searchNamespace: ALL               # dashboards ship next to the service they describe
+      resource: configmap
+    datasources:
+      resource: configmap
 
 prometheusOperator:
   image: {tag: v0.96.0, sha: a723905fc35f36f63aad2cfbf2487d284fc0f5250ab64995581798a4750aabb0}
