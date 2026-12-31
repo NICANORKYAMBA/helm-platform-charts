@@ -113,18 +113,22 @@ Alloy records how far it has read each file in a positions file. In an `emptyDir
 
 ## 4. Redaction before storage
 
-Applications log things they shouldn't. Alloy rewrites four patterns before a line leaves the node:
+Applications log things they shouldn't. Alloy rewrites these patterns before a line leaves the node:
 
 | Pattern | Example in | Stored as |
 |---|---|---|
 | `Authorization: Bearer <token>` | `Authorization: Bearer eyJ...` | `Authorization: Bearer <redacted>` |
-| `password`, `passwd`, `secret`, `token`, `api_key`, `client_secret` followed by `=` or `:` | `login ok password=hunter2` | `login ok password=<redacted>` |
+| `password`, `passwd`, `passphrase`, `pwd`, `pass` (as a whole word), `secret`, `token`, `api_key`, `client_secret`, `credential(s)`, `signature`, followed by `=` or `:` | `login ok password=hunter2`, `?pwd=x`, `X-Amz-Signature=…` | `login ok password=<redacted>` |
+| the same keys as quoted JSON, up to the closing quote (values with spaces) | `{"passphrase":"correct horse"}` | `{"passphrase":"<redacted>"}` |
+| the path segment after `/reset/`, `/password-reset/`, `/invite/`, `/verify/`, `/verify-email/`, `/confirm/`, `/activate/`, `/magic-link/`, `/unsubscribe/` | `GET /reset/k3x9…` | `GET /reset/<redacted>` |
 | AWS access key IDs (`AKIA` / `ASIA` + 16) | `aws key AKIA...` | `aws key <redacted-aws-key>` |
 | JWTs (three base64url parts starting `eyJ`) | a session token | `<redacted-jwt>` |
 
 A detail that matters: `stage.replace` overwrites **every capture group** in the expression with the replacement. Written as `(password=)(.*)`, it would replace the key too. So the key is a non-capturing group `(?:...)` and only the value is captured.
 
-This is a safety net, not a guarantee: a password logged with no recognisable key next to it passes through. The real fix is the application not logging it (chapter 21's code review). The live test proves the three formats it plants are gone from Loki (section 8).
+This is a safety net, not a guarantee: a password logged with no recognisable key next to it passes through. The real fix is the application not logging it (chapter 21's code review).
+
+The patterns are tested in both directions. [`tests/redaction-test.sh`](../tests/redaction-test.sh) (`make redaction-test`, in CI and before every install) copies the `stage.replace` blocks out of `config.alloy`, runs them in the pinned Alloy image over [`tests/redaction/cases.tsv`](../tests/redaction/cases.tsv), and compares each output line with the expected one. A credential that gets through is a leak, and a line redacted for no reason (`bypass=true`, `/api/users/42`, `"code":"200"`) is lost evidence. Dropping the `\b` from `pass` makes it fail on `bypass=` and `compass=`. The live test proves the three formats it plants are gone from Loki (section 8).
 
 ## 5. Detections
 
@@ -333,6 +337,7 @@ Getting to 21/21 took four test bugs and two real ones, all in the findings. The
 | 9 | Loki's tenant header (`X-Scope-OrgID`) is not authentication: anyone reaching the port can push, query, or, with the default settings, ask the compactor to delete lines. | NetworkPolicy decides who may push and query; `deletion_mode: disabled`. |
 | 10 | On minikube's docker driver both Falco pods see every node's syscalls, and the copy on the wrong node has no pod metadata (chapter 18, finding 2). | The correlation rule requires a pod name, so those copies drop out of the join. |
 | 11 | Four bugs in the live test, each of which made it report failures that weren't there, or would have let an unearned pass count (section 8). | Fixed. A test has to be able to fail for the right reason *and* pass only for the right reason. |
+| 12 | **The redaction missed `pwd=…`, `pass=…`, quoted values with spaces, signed-URL parameters, and one-time tokens in URL paths** (`/reset/<token>`), found by the CKAD lab's secrets-in-logs exercise. The four patterns had no test of their own: the live test only checked the three formats it planted. | Three more stages and wider keys (section 4), and `tests/redaction-test.sh`: 23 cases, 14 passed before the change and 23 after. A leaked credential is still burned: rotate it, whatever the copy in Loki says. |
 
 ## Runbooks
 

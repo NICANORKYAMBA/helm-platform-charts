@@ -209,11 +209,12 @@ make appsec-test              # each gate must fail on a planted problem; every 
 
 ## Logging and SIEM
 
-Grafana Alloy on every node ships each container's log, Falco's events and the API server's audit log to Loki, which keeps 30 days. Credentials are redacted before anything is stored. Nine LogQL detections run every minute and alert through Alertmanager, each mapped to a MITRE ATT&CK technique with a runbook: Secrets listed cluster-wide, a shell in a pod, cluster-admin granted, permission probing, anonymous requests, a service account token used from outside the cluster, a security control deleted, the audit log going quiet, and a correlation of a shell with a Falco alert on the same pod. The rules were tuned on the cluster's own audit history, which turned up Grafana reading every Secret in the cluster, and are unit-tested in CI against synthetic attacks and their nearest legitimate look-alikes. Only Alloy may write logs and only Grafana may read them; nobody may delete them. Grafana signs none of these charts or images, so each chart is pinned by checksum and compared with its public source. See [chapter 22](docs/22-centralised-logging-and-siem.md), with 11 findings and eight runbooks.
+Grafana Alloy on every node ships each container's log, Falco's events and the API server's audit log to Loki, which keeps 30 days. Credentials are redacted before anything is stored. Nine LogQL detections run every minute and alert through Alertmanager, each mapped to a MITRE ATT&CK technique with a runbook: Secrets listed cluster-wide, a shell in a pod, cluster-admin granted, permission probing, anonymous requests, a service account token used from outside the cluster, a security control deleted, the audit log going quiet, and a correlation of a shell with a Falco alert on the same pod. The rules were tuned on the cluster's own audit history, which turned up Grafana reading every Secret in the cluster, and are unit-tested in CI against synthetic attacks and their nearest legitimate look-alikes. Only Alloy may write logs and only Grafana may read them; nobody may delete them. Grafana signs none of these charts or images, so each chart is pinned by checksum and compared with its public source. See [chapter 22](docs/22-centralised-logging-and-siem.md), with 12 findings and eight runbooks.
 
 ```bash
 make logging                  # verify both charts against their source, test the rules, install Loki, Alloy, dashboard
 make siem-rules-test          # each detection against synthetic attacks and look-alikes, in a throwaway Loki
+make redaction-test           # the credential redaction over 23 lines that must, or must not, change
 make siem-test                # real attacks on the cluster must reach Alertmanager; redaction, NetworkPolicy, no delete
 ```
 
@@ -317,6 +318,7 @@ Logging and SIEM, 31 December 2026 (Loki 3.6.21, Alloy v1.23.0):
 
 - both charts' files identical to their public source commits; the rendered Loki release runs only the pinned Loki image
 - `tests/siem-rules-test.sh`: 9 rules healthy; with no logs only `KubeAuditLogSilent` fires; with 57 synthetic audit and 4 Falco events, exactly the 9 expected alerts fire and none of the look-alikes. Weakening one allowlist makes it fail
+- `tests/redaction-test.sh` 23/23: credentials in 16 formats redacted (keys, quoted JSON, signed URLs, one-time tokens in paths), 7 look-alikes unchanged; 14/23 with the original four patterns. Dropping the word boundary on `pass` makes it fail
 - `tests/siem-tests.sh` 21/21: nothing firing before the attacks; six real attacks raise all eight expected alerts in Alertmanager within a minute, including the exec-plus-Falco correlation; a password, an AWS key and a bearer token printed by a pod are redacted in Loki; a pod in another namespace can't reach Loki; Grafana can; a delete request is refused
 - about 14,000 audit events and 51,000 container lines an hour, shipped within ~2 s; Loki 259 MiB, Alloy 102–190 MiB per node
 - found and fixed: Grafana's ClusterRole could read every Secret; Alloy's default RBAC the same; the correlation rule could never fire (a label clash the offline test missed); rescheduling Grafana onto the full control-plane node starved CoreDNS and broke DNS cluster-wide for ~11 minutes

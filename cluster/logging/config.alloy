@@ -85,8 +85,22 @@ loki.process "pods" {
     expression = "(?i)(?:authorization:\\s*bearer\\s+)([A-Za-z0-9\\-._~+/]+=*)"
     replace    = "<redacted>"
   }
+  // A quoted JSON value is redacted up to its closing quote (it may contain spaces); this runs
+  // first, so the unquoted pattern below then finds only "<redacted>" there.
   stage.replace {
-    expression = "(?i)(?:\"?(?:password|passwd|secret|token|api[_-]?key|client[_-]?secret)\"?\\s*[:=]\\s*\"?)([^\\s\",}&]+)"
+    expression = "(?i)(?:\"(?:password|passwd|passphrase|pwd|\\bpass|secret|token|api[_-]?key|client[_-]?secret|credentials?|signature)\"\\s*:\\s*\")([^\"]*)"
+    replace    = "<redacted>"
+  }
+  // key=value and key: value. \b on "pass" keeps bypass= and compass=; "token" also covers
+  // access_token, "signature" and "credential" cover signed URLs (X-Amz-Signature, X-Amz-Credential).
+  stage.replace {
+    expression = "(?i)(?:\"?(?:password|passwd|passphrase|pwd|\\bpass|secret|token|api[_-]?key|client[_-]?secret|credentials?|signature)\"?\\s*[:=]\\s*\"?)([^\\s\",}&]+)"
+    replace    = "<redacted>"
+  }
+  // One-time tokens in URL paths have no key in front of them: /reset/<token>, /invite/<token>.
+  // Only the segment after one of these words is redacted, so /api/users/42 stays readable.
+  stage.replace {
+    expression = "(?i)(?:/(?:reset|password-reset|reset-password|invite|invitation|verify|verify-email|confirm|activate|magic-link|unsubscribe)/)([^/\\s\"?&#]+)"
     replace    = "<redacted>"
   }
   stage.replace {
