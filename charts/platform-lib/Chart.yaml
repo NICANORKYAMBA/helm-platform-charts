@@ -2,7 +2,7 @@ apiVersion: v2
 name: platform-lib
 description: Shared library chart. Every service chart renders its Kubernetes objects from these templates, so naming, labels, security and probes are the same everywhere.
 type: library
-version: 0.4.1
+version: 0.4.2
 keywords: [library, platform, helm]
 maintainers:
   - name: Nicanor Kyamba

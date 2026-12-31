@@ -261,9 +261,22 @@ So a rerun would have ended green with three unsigned charts. The fixes, in the 
 | `publish-charts.sh` skips an existing chart only if it carries this workflow's signature (`SIGNER_IDENTITY`, set in CI). Otherwise the job fails | The images' fail-closed rule (6.1), now for charts too. Tested against GHCR: `platform-lib` 0.4.0 skipped, `backend-api` 0.4.0 refused, exit 1 |
 | `cosign sign` retries up to 3 times, 20 s then 40 s apart | Signing the same digest again is safe; GHCR's refusals have been intermittent every time |
 | `verify` fails on any unsigned chart | No release names a pre-signing chart version any more, so the notice could only ever hide a real problem |
-| Charts released again as **0.4.1**, the tag `v0.4.0` left where it is | A published version is never overwritten, and signing the 0.4.0 charts now would vouch for bytes nobody can prove CI built (`helm package` isn't reproducible) |
+| Charts released again with a new version, the tag `v0.4.0` left where it is | A published version is never overwritten, and signing the 0.4.0 charts now would vouch for bytes nobody can prove CI built (`helm package` isn't reproducible) |
 
-The unsigned 0.4.0 charts stay in the registry, and `cosign verify` correctly rejects them. Use 0.4.1. The 1.2.0 images were signed by `v0.4.0` and are not rebuilt: the publish job sees this workflow's signature and skips them.
+The unsigned 0.4.0 charts stay in the registry, and `cosign verify` correctly rejects them. The 1.2.0 images were signed by `v0.4.0` and are not rebuilt: the publish job sees this workflow's signature and skips them.
+
+**`v0.4.1` failed too, and showed the deeper problem.** `platform-lib` 0.4.1 was pushed, then GHCR answered `403 denied` to the `backend-api` manifest, the same intermittent refusal as 6.2 and 6.3. The image job has had a push retry since then. The chart push never got one. And because every chart was pushed first and signed in a later step, the refusal left `platform-lib` 0.4.1 **pushed and unsigned**. The new fail-closed rule then correctly refused a re-run, so 0.4.1 was spent as well.
+
+The second fix is about the order of the steps:
+
+| Fix | Why |
+|---|---|
+| Each chart is **signed right after its own push**, before the next chart is pushed (`SIGN=1` in CI) | A failure part-way leaves only signed charts behind. Re-running the same tag skips them (signed by this workflow) and carries on, so a GHCR refusal no longer costs a version |
+| `helm push` and `cosign sign` each retry 3 times, 20 s then 40 s apart | Pushing the same package again gives the same digest; signing again is harmless. Three refusals still fail the job |
+
+Tested before release: a clean publish to a local registry pushed 4 charts; a re-run skipped all 4; an unreachable registry was tried 3 times and failed the run; a stand-in `cosign` that fails twice per call showed each chart signed, after two retries, before the next push.
+
+The charts were released as **0.4.2**. `platform-lib` 0.4.1 is the one unsigned leftover of that attempt, alongside the three from 0.4.0.
 
 ## 7. What this does not cover yet
 

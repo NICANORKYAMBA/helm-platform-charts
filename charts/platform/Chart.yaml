@@ -2,15 +2,15 @@ apiVersion: v2
 name: platform
 description: Umbrella chart that deploys the platform's services together. Each service is a subchart dependency that can be switched on or off, and global values (environment, image registry) flow down to all of them.
 type: application
-version: 0.4.1
+version: 0.4.2
 appVersion: "1.2.0"
 dependencies:
   - name: backend-api
-    version: 0.4.1
+    version: 0.4.2
     repository: file://../backend-api
     condition: backend-api.enabled
   - name: node-api
-    version: 0.4.1
+    version: 0.4.2
     repository: file://../node-api
     condition: node-api.enabled
 maintainers:
