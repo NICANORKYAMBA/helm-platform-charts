@@ -4,7 +4,7 @@
 
 Helm charts for onboarding services onto a Kubernetes platform the same way every time. A **library chart** holds the templates, each **service chart** is just values, and an **umbrella chart** deploys the services together as **subchart dependencies**. A shared **values schema** and template checks act as guardrails, so an unsafe or mistyped release is refused before it reaches the cluster. CI tests every change, scans the images, publishes **signed** charts and images with **SBOMs and SLSA provenance** to an **OCI registry**, and **Argo CD** deploys pinned versions with an ApplicationSet.
 
-**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 13 chapters from Helm basics to GitOps and supply chain security, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
+**New to Helm or to this repo? Start with the [learning guide](docs/README.md)**: 20 chapters from Helm basics and GitOps through supply chain security, policy, secrets, in-cluster CI, observability, runtime security, disaster recovery and compliance, with commands to run, an onboarding exercise with a tested solution, troubleshooting and interview preparation.
 
 ## Layout
 

@@ -216,6 +216,15 @@ The key is generated on the host (32 random bytes) into `~/.compliance-lab/encry
 
 - `--profiling=false` on the API server, controller manager and scheduler (CIS 1.2.15, 1.3.2, 1.4.1). It turns off `/debug/pprof`, which exposes internals and can be used to load the process.
 - `--service-account-extend-token-expiration=false` (CIS 1.2.30). By default the API server issues projected service-account tokens valid for up to **a year**, to keep old clients working that never re-read their token file. With `false`, a token lasts as long as asked for (1 hour by default), and the kubelet refreshes the file. Every client in this cluster re-reads it: ESO kept syncing from Vault, and Argo, Kyverno and Vault kept working. An old client library that reads the token once would fail after an hour. Watch for 401s after this change.
+
+  **Proved, not assumed** (finding 14). Two things can hide a problem here. First, pods that were already running keep the 1-year token they were given until the kubelet refreshes it, which takes up to 24 hours, so "everything still works" right after the change proves nothing. The real test came after a restart, when every pod had a fresh 60-minute token. Vault's was issued at 05:13 UTC, due to expire at 06:13. The kubelet wrote a new one at 06:02, at about 80% of its life. At 06:20, after the first token had expired, a forced ExternalSecret sync came back `Ready=True SecretSynced` with no errors in the ESO or Vault logs. Vault validates ESO's logins with its own service-account token (the TokenReview call), and re-reads that file rather than caching it, which is what makes 1-hour tokens safe. To repeat it:
+
+  ```bash
+  kubectl -n vault exec vault-0 -- cat /var/run/secrets/kubernetes.io/serviceaccount/token |
+    python3 -c 'import sys,json,base64,time; p=sys.stdin.read().split(".")[1]; c=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4))); print("expires", time.ctime(c["exp"]))'   # wait until after this
+  kubectl -n platform-dev annotate externalsecret platform-backend-api force-sync=$(date +%s) --overwrite
+  kubectl -n platform-dev get externalsecret platform-backend-api   # SecretSynced, Ready=True
+  ```
 - kubelet config and service files `chmod 600` on both nodes (CIS 4.1.1, 4.1.9).
 
 Right after the restart that removed `identity`, two checks in the test suite failed and then passed on the next run (finding 12): clients were still reconnecting. The suite now waits for `/readyz` and for Harbor's pods before it starts.
@@ -409,6 +418,7 @@ Then the real workflows, each of which crosses a policy:
 | 11 | With encryption at rest, **an etcd snapshot without the key is a cluster with unreadable Secrets**. | Key kept offline, apart from the snapshots; runbook C gets a step 0. |
 | 12 | Two checks failed once, right after an API server restart (clients reconnecting). | The test suite waits for `/readyz` and Harbor first. |
 | 13 | Trivy: the kube-bench pod had no pod-level security context (KSV-0118) and needs host PID (KSV-0010). | Explicit `runAsUser: 0` and seccomp; KSV-0010 accepted for that file only, with the reason. |
+| 14 | Shortening service-account tokens to 1 hour can break a client that reads its token once, and **running pods keep their old 1-year token for up to 24 hours**, hiding the problem. | Tested after a restart, past the first token's expiry: the kubelet rotated Vault's token at 80% of its life, and an ESO sync through Vault still succeeded (section 3.4). |
 | 15 | After `minikube start`, **local-path-storage had no Pod Security level**: minikube re-applies its addon manifests, and the client-side three-way merge deleted the labels our `kubectl apply` had recorded in the last-applied annotation. | The two addon-owned namespaces are labelled with `kubectl label` by `label-addon-namespaces.sh` (section 5.2), tested against minikube's own apply. |
 | 16 | The NetworkPolicy check "kyverno reaches the registry" printed **nothing** once, though the connection worked: `kubectl run -i --rm` lost the output of a pod that exited before kubectl attached. | The probe creates the pod, waits for `Succeeded`, reads the log, then deletes it. |
 
