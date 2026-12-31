@@ -13,7 +13,7 @@ backend-api:
     key: platform/dev/backend-api
   config:
     APP_ENV: development
-    APP_VERSION: "1.1.0"
+    APP_VERSION: "1.2.0"
   # scraped by the platform Prometheus, with SLOs and burn-rate alerts (docs/17)
   monitoring:
     enabled: true
@@ -24,7 +24,7 @@ node-api:
   replicaCount: 3
   config:
     ENVIRONMENT: development
-    VERSION: "1.1.0"
+    VERSION: "1.2.0"
     APP_NAME: node-api
     CACHE_ENABLED: "true"
   monitoring:
