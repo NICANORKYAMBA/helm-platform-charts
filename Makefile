@@ -101,6 +101,7 @@ node-failure-drill: ## power off minikube-m02, record what Kubernetes does, then
 compliance:      ## harden the nodes (encryption at rest, audit log, kubelet TLS), label namespaces, Harbor NetworkPolicies; re-run after minikube start (see docs/20)
 	./cluster/compliance/harden-control-plane.sh
 	kubectl apply -f gitops/namespaces.yaml
+	./cluster/compliance/label-addon-namespaces.sh
 	kubectl apply -f cluster/harbor/network-policies.yaml
 
 cis:             ## CIS Kubernetes Benchmark with kube-bench on every node; evidence in ~/compliance-reports (see docs/20)

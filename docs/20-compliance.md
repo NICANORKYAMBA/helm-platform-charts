@@ -49,6 +49,7 @@ cluster/compliance/
   harden-control-plane.sh   make compliance: kubelet TLS, encryption, audit, flags, rewrite Secrets
   patch-static-pod.py       adds the flags and volumes to the static pod manifests
   audit-policy.yaml         what the API server records
+  label-addon-namespaces.sh Pod Security labels minikube's addons can't strip (finding 15)
 cluster/harbor/network-policies.yaml
 cluster/vault/values.yaml   now Pod Security "restricted"
 gitops/namespaces.yaml      Pod Security level for every namespace
@@ -327,7 +328,7 @@ Then take the strictest level that passes, **and check the pods that aren't runn
 
 ### 5.2 The result
 
-All in `gitops/namespaces.yaml`, with the reason next to each level. `enforce-version` is pinned to `v1.37`, so a cluster upgrade can't tighten the rules under running workloads without a decision. `warn` and `audit` are `restricted` everywhere (`baseline` for kube-system's warnings), so even a privileged namespace reports what isn't restricted.
+All in `gitops/namespaces.yaml`, with the reason next to each level, except the two namespaces minikube's addons own: local-path-storage and ingress-nginx are labelled by `cluster/compliance/label-addon-namespaces.sh` (finding 15). `enforce-version` is pinned to `v1.37`, so a cluster upgrade can't tighten the rules under running workloads without a decision. `warn` and `audit` are `restricted` everywhere (`baseline` for kube-system's warnings), so even a privileged namespace reports what isn't restricted.
 
 | Level | Namespaces |
 |---|---|
@@ -338,6 +339,10 @@ All in `gitops/namespaces.yaml`, with the reason next to each level. `enforce-ve
 **Vault was fixed, not excused.** It already ran as uid 100 with no privilege escalation. It lacked `capabilities: drop: [ALL]` and seccomp `RuntimeDefault`. It needs no capability because `disable_mlock = true`: without that it would need `IPC_LOCK`. Both are in `cluster/vault/values.yaml`. The StatefulSet uses `updateStrategy: OnDelete`, so the new pod spec only applies when the pod is deleted, and a restarted Vault comes back **sealed**. It was unsealed from `~/.vault-lab/init.json` through stdin, as in chapter 15.
 
 The tests check that every namespace has a level, that `privileged` appears only in those 8, and that `vault` and `harbor` really refuse a pod that `restricted` forbids.
+
+**A label can be taken away by someone else's `apply`** (finding 15). After a reboot and `minikube start`, the tests found local-path-storage with no enforce level at all. On every start minikube re-applies each addon's manifest from `/etc/kubernetes/addons/` with client-side `kubectl apply`, and those manifests have no Pod Security labels. Client-side apply is a three-way merge between the new file, the live object and the `kubectl.kubernetes.io/last-applied-configuration` annotation. Our `kubectl apply -f gitops/namespaces.yaml` had recorded our labels in that annotation, so minikube's apply read them as "applied before, gone from the file now" and deleted them. Nothing logged it as an error; the namespace simply stopped enforcing anything.
+
+The fix uses the same mechanism the other way round. `kubectl label` doesn't write to the last-applied annotation, so a label set that way is invisible to the merge and survives it. The script removes the annotation first, then labels. It was tested by replaying minikube's own apply (`docker exec minikube kubectl apply -f /etc/kubernetes/addons/storage-provisioner-rancher.yaml`): the labels stayed. The general lesson: **when two tools apply the same object, only one may own each field.** In production that conflict shows up between Helm, Argo CD and hand-run `kubectl apply`. Server-side apply makes it visible with field managers and conflict errors instead of a silent delete.
 
 ## 6. NetworkPolicies for Harbor
 
@@ -404,6 +409,8 @@ Then the real workflows, each of which crosses a policy:
 | 11 | With encryption at rest, **an etcd snapshot without the key is a cluster with unreadable Secrets**. | Key kept offline, apart from the snapshots; runbook C gets a step 0. |
 | 12 | Two checks failed once, right after an API server restart (clients reconnecting). | The test suite waits for `/readyz` and Harbor first. |
 | 13 | Trivy: the kube-bench pod had no pod-level security context (KSV-0118) and needs host PID (KSV-0010). | Explicit `runAsUser: 0` and seccomp; KSV-0010 accepted for that file only, with the reason. |
+| 15 | After `minikube start`, **local-path-storage had no Pod Security level**: minikube re-applies its addon manifests, and the client-side three-way merge deleted the labels our `kubectl apply` had recorded in the last-applied annotation. | The two addon-owned namespaces are labelled with `kubectl label` by `label-addon-namespaces.sh` (section 5.2), tested against minikube's own apply. |
+| 16 | The NetworkPolicy check "kyverno reaches the registry" printed **nothing** once, though the connection worked: `kubectl run -i --rm` lost the output of a pod that exited before kubectl attached. | The probe creates the pod, waits for `Succeeded`, reads the log, then deletes it. |
 
 Chapter 19's findings 3 (etcd not encrypted) and 22 (Harbor without Pod Security or NetworkPolicy) are closed by sections 3.3, 5 and 6.
 
@@ -423,7 +430,7 @@ Chapter 19's findings 3 (etcd not encrypted) and 22 (Harbor without Pod Security
 
 1. If `kubectl` hangs: `docker exec minikube crictl ps -a | grep kube-apiserver` and read its logs with `crictl logs <id>`. A bad flag or a missing file says so in the first lines.
 2. To roll back: `docker exec minikube cp /etc/kubernetes/manifests-backup/kube-apiserver.yaml /etc/kubernetes/manifests/` (the original, before this chapter). The API server then starts **without** encryption: Secrets already encrypted can't be read until step 3.
-3. `make compliance`, then `make compliance-test`. The script restores every file and flag. After `minikube start`, also run `cluster/harbor/trust-nodes.sh` (finding 9).
+3. `make compliance`, then `make compliance-test`. The script restores every file and flag, and the addon namespaces' Pod Security labels (finding 15). After `minikube start`, also run `cluster/harbor/trust-nodes.sh` (finding 9), and unseal Vault (it always comes back sealed).
 
 ### 20-B. Rotate the encryption key
 

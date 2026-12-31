@@ -217,33 +217,9 @@ metadata:
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/audit-version: v1.37
 ---
-# minikube's local-path provisioner (docs/15). To create or delete a volume it starts a helper
-# pod HERE that mounts the node's disk with hostPath, which baseline forbids. The dry-run passed
-# baseline because no helper pod was running at that moment; enforcing it would have broken every
-# new local-path volume (docs/20 finding 8).
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: local-path-storage
-  labels:
-    pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/warn: restricted
-    pod-security.kubernetes.io/warn-version: v1.37
-    pod-security.kubernetes.io/audit: restricted
-    pod-security.kubernetes.io/audit-version: v1.37
----
-# minikube's ingress addon binds ports 80 and 443 on the node (hostPort), which baseline forbids.
-# A cloud cluster uses a LoadBalancer Service instead and can run it at baseline or restricted.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ingress-nginx
-  labels:
-    pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/warn: restricted
-    pod-security.kubernetes.io/warn-version: v1.37
-    pod-security.kubernetes.io/audit: restricted
-    pod-security.kubernetes.io/audit-version: v1.37
+# local-path-storage and ingress-nginx (both privileged) are NOT here: minikube's addons own
+# those namespaces and re-apply them on every start, which deletes labels set by `kubectl apply`
+# (docs/20 finding 15). cluster/compliance/label-addon-namespaces.sh labels them instead.
 ---
 # The control plane, CNI (kindnet), kube-proxy, CSI driver and the etcd backup need host
 # namespaces, hostPath and privileged mode. Only cluster components belong here; RBAC limits who

@@ -27,14 +27,19 @@ etcdctl() {
 }
 audit_tail() { docker exec "$CP" tail -n "${1:-20000}" /var/log/kubernetes/audit/audit.log; }
 # tcp <namespace> <host> <port>: REACHED or BLOCKED, from a throwaway restricted pod
+# Create, wait, read the log, delete. Not `kubectl run -i --rm`: a pod that exits in a second can
+# finish before kubectl attaches, and the answer is lost (the kyverno check once printed nothing
+# though the connection worked; docs/20 finding 16).
 tcp() {
   local name="np-$RANDOM"
-  kubectl -n "$1" run "$name" --rm -i --restart=Never --quiet --image="$BUSYBOX" --overrides="$(jq -nc \
+  kubectl -n "$1" run "$name" --restart=Never --image="$BUSYBOX" --overrides="$(jq -nc \
     --arg n "$name" --arg i "$BUSYBOX" --arg c "nc -z -w 3 $2 $3 && echo REACHED || echo BLOCKED" '{spec: {
       securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: "RuntimeDefault"}},
       containers: [{name: $n, image: $i, command: ["sh", "-c", $c],
-        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}}]}}')" 2>/dev/null |
-    grep -E -o 'REACHED|BLOCKED' | tail -1
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}}]}}')" >/dev/null 2>&1
+  kubectl -n "$1" wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$name" --timeout=60s >/dev/null 2>&1
+  kubectl -n "$1" logs "$name" 2>/dev/null | grep -E -o 'REACHED|BLOCKED' | tail -1
+  kubectl -n "$1" delete pod "$name" --wait=false >/dev/null 2>&1
 }
 
 # Right after the API server restarts, clients are still reconnecting; wait so
