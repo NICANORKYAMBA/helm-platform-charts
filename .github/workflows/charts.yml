@@ -62,6 +62,17 @@ jobs:
         run: ./tests/slo-tests.sh
       - name: Validate the Falco rules with the pinned Falco image (no warnings allowed)
         run: ./tests/falco-rules-check.sh
+      - name: Unit-test the SIEM detections in a throwaway Loki (docs/22)
+        run: ./tests/siem-rules-test.sh
+      - name: Validate the log pipeline (Alloy config with the pinned image, manifests against their schemas)
+        run: |
+          ALLOY=$(sed -n 's/^ALLOY=//p' cluster/logging/install.sh)
+          docker run --rm -e NODE_NAME=ci -v "$PWD/cluster/logging/config.alloy:/c/config.alloy:ro" "$ALLOY" validate /c/config.alloy
+          ./kubeconform -strict -summary -kubernetes-version 1.33.0 \
+              -schema-location default \
+              -schema-location 'schema/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+              cluster/logging/networkpolicy.yaml cluster/logging/rbac.yaml cluster/logging/grafana-datasource.yaml \
+              cluster/logging/dashboards/siem.yaml cluster/logging/prometheus-rules.yaml
       - name: Scan rendered manifests for misconfigurations (fail on HIGH and CRITICAL)
         run: |
           mkdir -p rendered

@@ -1,0 +1,23 @@
+# Loki as a Grafana data source (docs/22). The Grafana sidecar loads ConfigMaps labelled
+# grafana_datasource=1 from its own namespace. Only Grafana may query Loki (networkpolicy.yaml),
+# so people read logs through Grafana's login and roles, never Loki's port directly.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-datasource
+  namespace: monitoring
+  labels:
+    grafana_datasource: "1"
+data:
+  loki.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki.logging.svc.cluster.local:3100
+        editable: false
+        jsonData:
+          maxLines: 5000
+          timeout: 60

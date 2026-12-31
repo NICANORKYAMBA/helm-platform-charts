@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test harbor-restore-test velero-drill node-failure-drill compliance cis compliance-test cis-gate-test appsec appsec-test
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test harbor-restore-test velero-drill node-failure-drill compliance cis compliance-test cis-gate-test appsec appsec-test logging siem-rules-test siem-test
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -119,3 +119,12 @@ appsec: deps     ## application security gates: gitleaks, Semgrep, zizmor, Check
 
 appsec-test:     ## prove each appsec gate fails on a planted problem, and every suppression has a reason and review date (run in CI)
 	./tests/appsec-tests.sh
+
+logging:         ## install Loki (SIEM rules) and Alloy, the Grafana data source and SIEM dashboard (needs monitoring, see docs/22)
+	./cluster/logging/install.sh
+
+siem-rules-test: ## unit-test the SIEM detections in a throwaway Loki: each fires on its attack, none on look-alikes (needs docker, run in CI)
+	./tests/siem-rules-test.sh
+
+siem-test:       ## live SIEM tests: real attacks on the lab cluster raise the expected alerts in Alertmanager (needs logging, see docs/22)
+	./tests/siem-tests.sh

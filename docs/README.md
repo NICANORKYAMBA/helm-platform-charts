@@ -25,6 +25,7 @@ This guide teaches everything in the repository, from Helm basics to deploying p
 | 19 | [Backup and disaster recovery](19-backup-and-disaster-recovery.md) | off-cluster S3, encrypted etcd snapshots, Vault raft snapshots, Velero with volume data; every backup restored by a test; a namespace drill and a node power-off drill with RTO/RPO and runbooks |
 | 20 | [Compliance: benchmark, harden, prove](20-compliance.md) | CIS benchmark with kube-bench and an exception register with a gate; Secrets encrypted at rest, an API audit log that doesn't leak, kubelet TLS, Pod Security on every namespace, NetworkPolicies for Harbor; each control proved by a test |
 | 21 | [Application security in the pipeline](21-application-security.md) | secret scanning of the whole history, SAST with custom rules, workflow scanning, IaC and dependency scanning, DAST with ZAP against the running apps; what reading the code found that no scanner did; testing that each gate can fail, and suppressions with reasons and review dates |
+| 22 | [Centralised logging and a SIEM](22-centralised-logging-and-siem.md) | ship every container log, Falco's events and the API audit log to Loki with Alloy; redact credentials before storage; nine detections mapped to MITRE ATT&CK, tuned on the cluster's own baseline and unit-tested against attacks and look-alikes; protecting the logs themselves; a live attack test end to end; the DNS outage the work caused |
 
 ## Before you start
 

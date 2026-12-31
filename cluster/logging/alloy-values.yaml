@@ -1,0 +1,72 @@
+# Grafana Alloy v1.23.0 (chart alloy 1.17.0): the log shipper, one pod per node (docs/22).
+# Installed by install.sh with the pipeline in config.alloy (--set-file alloy.configMap.content).
+# Its own namespace, log-shipper: it needs hostPath and runs as root, which Loki's namespace
+# (restricted) refuses. The collector with host access and the store with the data stay apart.
+
+image:
+  registry: docker.io
+  repository: grafana/alloy
+  tag: v1.23.0
+  digest: sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
+
+crds: {create: false}             # the PodLogs CRD; this pipeline doesn't use it
+configReloader: {enabled: false}  # another image; the chart rolls the pods when the config changes (checksum)
+
+controller:
+  type: daemonset
+  # the control plane carries the audit log, so Alloy must run there too
+  tolerations:
+    - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+  podAnnotations:
+    kubectl.kubernetes.io/default-container: alloy
+  volumes:
+    extra:
+      # Two narrow read-only paths, not the chart's mounts.varlog (all of /var/log).
+      - name: pod-logs
+        hostPath: {path: /var/log/pods, type: Directory}
+      # Exists on the control plane only. On a worker, DirectoryOrCreate leaves an empty directory.
+      - name: audit-log
+        hostPath: {path: /var/log/kubernetes/audit, type: DirectoryOrCreate}
+      # Where Alloy remembers how far it read each file. On the node, so a restarted pod carries on
+      # where it stopped: no gap, no duplicate burst (an emptyDir would re-read or skip).
+      - name: alloy-data
+        hostPath: {path: /var/lib/alloy, type: DirectoryOrCreate}
+
+alloy:
+  stabilityLevel: generally-available
+  storagePath: /var/lib/alloy
+  enableReporting: false          # no usage reports to grafana.com
+  listenAddr: 0.0.0.0             # /metrics for Prometheus; networkpolicy.yaml limits who reaches it
+  extraEnv:
+    - name: NODE_NAME
+      valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+  mounts:
+    varlog: false
+    dockercontainers: false
+    extra:
+      - {name: pod-logs, mountPath: /var/log/pods, readOnly: true}
+      - {name: audit-log, mountPath: /var/log/kubernetes/audit, readOnly: true}
+      - {name: alloy-data, mountPath: /var/lib/alloy}
+  # The log files are root:root, mode 640 (pods) and 600 (audit log). Root with ONE capability:
+  # DAC_READ_SEARCH reads any file without being allowed to write it; DAC_OVERRIDE would allow both.
+  securityContext:
+    runAsUser: 0
+    runAsNonRoot: false
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+      add: [DAC_READ_SEARCH]
+    seccompProfile: {type: RuntimeDefault}
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+
+# The chart's default RBAC lets Alloy read every Secret and ConfigMap in the cluster, and much
+# more (docs/22 finding 2). This pipeline only discovers pods, so that is all it may see: rbac.yaml.
+# (The chart can't render one narrow rule: it joins rules and clusterRules into one list, and an
+# empty list in either breaks its YAML. So its RBAC is off and ours is a reviewed manifest.)
+rbac: {create: false}
+
+serviceMonitor:
+  enabled: true                   # Prometheus scrapes Alloy: dropped entries, send errors (prometheus-rules.yaml)
