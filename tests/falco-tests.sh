@@ -39,13 +39,15 @@ falco=$(kubectl get pods -n falco -l app.kubernetes.io/name=falco --field-select
 echo "target on $node, watched by $falco"
 
 # expect RULE "description" COMMAND...: run the command in the target, then wait up to 20 s for the rule
+# POD (default target) is the pod the command runs in and the alert must name.
+POD=target
 expect() {
   local rule=$1 desc=$2; shift 2
   local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  kubectl exec -n $NS target -- "$@" >/dev/null 2>&1
+  kubectl exec -n $NS $POD -- "$@" >/dev/null 2>&1
   for _ in $(seq 1 10); do
     if kubectl logs -n falco "$falco" --since-time="$since" | grep '^{' \
-        | jq -e --arg r "$rule" 'select(.rule == $r and .output_fields["k8s.pod.name"] == "target")' >/dev/null 2>&1; then
+        | jq -e --arg r "$rule" --arg p "$POD" 'select(.rule == $r and .output_fields["k8s.pod.name"] == $p)' >/dev/null 2>&1; then
       ok "$desc  [$rule]"; return
     fi
     sleep 2
@@ -56,11 +58,11 @@ expect() {
 quiet() {
   local desc=$1; shift
   local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  kubectl exec -n $NS target -- "$@" >/dev/null 2>&1
+  kubectl exec -n $NS $POD -- "$@" >/dev/null 2>&1
   sleep 10
   local hits
   hits=$(kubectl logs -n falco "$falco" --since-time="$since" | grep '^{' \
-    | jq -r 'select((.rule|startswith("Platform")) and .output_fields["k8s.pod.name"] == "target") | .rule' | sort -u)
+    | jq -r --arg p "$POD" 'select((.rule|startswith("Platform")) and .output_fields["k8s.pod.name"] == $p) | .rule' | sort -u)
   [ -z "$hits" ] && ok "$desc" || bad "$desc  [fired: $hits]"
 }
 
@@ -80,6 +82,36 @@ expect "Platform executable from writable mount"     "a binary dropped in /tmp a
 expect "Platform tool download or install"           "a network tool brought in (curl, as /tmp/curl)"      sh -c 'cp /bin/true /tmp/curl && /tmp/curl'
 expect "Platform service account token access"       "looking for a token that isn't mounted"             python -c "open('/var/run/secrets/kubernetes.io/serviceaccount/token')"
 expect "Platform outbound connection to the internet" "a connection to a public address"                  python -c "import socket; socket.create_connection(('1.1.1.1', 443), 3)"
+
+echo "== A pod that mounts a token (finding 18)"
+# The charts turn token mounts off, but other pods in platform-* namespaces may have one. runc opens
+# the mount directory while it sets the container up; that must not fire. Reading the token must,
+# also from a process that renames itself to look like runc.
+started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: {name: target-sa, namespace: $NS}
+spec:
+  nodeName: $node        # the same node, so the same Falco pod watches it
+  securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: app
+      image: $IMG
+      command: [python, -c, "import time; time.sleep(3600)"]
+      resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+EOF
+kubectl wait -n $NS pod/target-sa --for=condition=Ready --timeout=5m >/dev/null || bad "target-sa pod not ready"
+sleep 10
+hits=$(kubectl logs -n falco "$falco" --since-time="$started" | grep '^{' \
+  | jq -r 'select((.rule|startswith("Platform")) and .output_fields["k8s.pod.name"] == "target-sa") | .rule' | sort -u)
+[ -z "$hits" ] && ok "container start with a mounted token (runc opens the mount)" \
+  || bad "container start with a mounted token  [fired: $hits]"
+POD=target-sa
+expect "Platform service account token access" "reading a mounted token" python -c "open('/var/run/secrets/kubernetes.io/serviceaccount/token').read()"
+expect "Platform service account token access" "reading it as a process named like runc" \
+  python -c "import ctypes; ctypes.CDLL(None).prctl(15, b'runc:[1:CHILD]', 0, 0, 0); open('/var/run/secrets/kubernetes.io/serviceaccount/token').read()"
 
 kubectl delete ns $NS --wait=false >/dev/null
 echo

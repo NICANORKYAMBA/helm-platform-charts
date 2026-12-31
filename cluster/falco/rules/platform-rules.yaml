@@ -60,11 +60,16 @@
 
 # Looking for Kubernetes API credentials. The charts set automountServiceAccountToken: false, so the
 # file isn't there; the attempt is the signal. Matches failed opens too (evt.arg.name is the path asked for).
+# One exception: when a pod DOES mount a token, runc opens the mount directory while it sets the
+# container up ("runc:[1:CHILD] init", before the entrypoint runs), which fired this rule at every
+# start (docs/18 finding 18). Only that directory is excluded: a process that renames itself to look
+# like runc still has to open .../token to get a credential, and that open still fires.
 - rule: Platform service account token access
   desc: A process in a platform service container tried to open a Kubernetes service account token.
   condition: >
     evt.type in (open, openat, openat2) and platform_workload and
-    evt.arg.name startswith /var/run/secrets/kubernetes.io/serviceaccount
+    evt.arg.name startswith /var/run/secrets/kubernetes.io/serviceaccount and
+    not (proc.name startswith "runc:" and evt.arg.name = /var/run/secrets/kubernetes.io/serviceaccount)
   output: >
     Service account token access (file=%evt.arg.name result=%evt.res cmdline=%proc.cmdline
     ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name image=%container.image.repository)
