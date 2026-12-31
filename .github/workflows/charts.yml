@@ -69,6 +69,32 @@ jobs:
           mkdir -p dr
           cp cluster/dr/etcd-backup.yaml cluster/dr/vault-backup.yaml cluster/dr/harbor-db-backup.yaml tests/fixtures/dr-ledger.yaml dr/
           docker run --rm -v "$PWD/dr:/src:ro" "$TRIVY_IMAGE" config --exit-code 1 --severity HIGH,CRITICAL /src
+          # the compliance manifests (docs/20). kube-bench needs host PID: that one finding is
+          # accepted in cluster/compliance/trivyignore.yaml, for that file only, with the reason.
+          mkdir -p compliance
+          cp cluster/compliance/kube-bench-job.yaml cluster/compliance/namespace.yaml cluster/compliance/trivyignore.yaml \
+             cluster/harbor/network-policies.yaml gitops/namespaces.yaml compliance/
+          docker run --rm -v "$PWD/compliance:/src:ro" "$TRIVY_IMAGE" config --ignorefile /src/trivyignore.yaml \
+            --exit-code 1 --severity HIGH,CRITICAL /src
+      - name: Validate the compliance configuration and test the CIS gate (docs/20)
+        run: |
+          ./kubeconform -strict -summary -kubernetes-version 1.33.0 \
+            gitops/namespaces.yaml cluster/compliance/namespace.yaml cluster/harbor/network-policies.yaml
+          python3 -c 'import yaml' 2>/dev/null || pip install pyyaml
+          # The API server refuses to start on a broken audit policy, so check it before it ships:
+          # kind and version, a valid level on every rule, and the catch-all last.
+          python3 - <<'EOF'
+          import yaml
+          p = yaml.safe_load(open("cluster/compliance/audit-policy.yaml"))
+          assert p["apiVersion"] == "audit.k8s.io/v1" and p["kind"] == "Policy", "not an audit.k8s.io/v1 Policy"
+          levels = {"None", "Metadata", "Request", "RequestResponse"}
+          for i, r in enumerate(p["rules"]):
+              assert r.get("level") in levels, f"rule {i}: bad level {r.get('level')}"
+          last = p["rules"][-1]
+          assert set(last) == {"level"}, "the last rule must be a catch-all (level only)"
+          print(f"audit policy: {len(p['rules'])} rules, catch-all {last['level']}")
+          EOF
+          ./tests/cis-gate-tests.sh
 
   images:
     name: Build and scan ${{ matrix.app }}

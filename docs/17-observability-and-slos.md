@@ -118,7 +118,7 @@ The schema refuses an objective of 100% (no error budget, so nothing to alert on
 What the library renders:
 
 - **ServiceMonitor** for the `http` port. The Prometheus Operator turns it into scrape config; nobody edits Prometheus' configuration by hand.
-- **NetworkPolicy rule** admitting pods labelled `app.kubernetes.io/name: prometheus` from the `monitoring` namespace, on port `http` only. Without it, a cluster that enforces NetworkPolicy would quietly drop every scrape. (minikube's default CNI, kindnet, doesn't enforce NetworkPolicy, so you won't see this fail in the lab. That's exactly why it's rendered and tested rather than left to be noticed.)
+- **NetworkPolicy rule** admitting pods labelled `app.kubernetes.io/name: prometheus` from the `monitoring` namespace, on port `http` only. Without it, a cluster that enforces NetworkPolicy would quietly drop every scrape. (minikube's default CNI, kindnet, does enforce NetworkPolicy: chapters 18 and 20 test it. An earlier version of this page said it didn't. Either way, the rule is rendered and tested rather than left to be noticed.)
 - **PrometheusRule** with recording rules for both SLIs over seven windows (5m, 30m, 1h, 2h, 6h, 1d, 3d), the objective as a series, and two alerts per SLO.
 
 Older service charts keep working. The library reads `monitoring` with `dig "enabled" false (.Values.monitoring | default dict)`, so a chart written before this key existed renders exactly as before. A library chart is a dependency of every service, so a new key has to be optional ([chapter 3](03-library-chart.md)).
@@ -249,7 +249,7 @@ EOF
 
 `imagePullSecrets` is new in this version of the library. It takes the names of Secrets that already exist in the namespace, either globally from the umbrella (next to `global.imageRegistry`) or per service. Duplicates are dropped. The chart never sees the credentials themselves.
 
-**Traffic.** The namespace's NetworkPolicy admits only pods from the same namespace (and Prometheus), and only signed images run there. So the load generator is a pod in `platform-obs` running the signed backend-api image's Python, under the `restricted` profile. A load generator in another namespace would only have worked because kindnet ignores NetworkPolicy, and would have hidden the problem it was meant to find. It sends about 10 requests a second to each service.
+**Traffic.** The namespace's NetworkPolicy admits only pods from the same namespace (and Prometheus), and only signed images run there. So the load generator is a pod in `platform-obs` running the signed backend-api image's Python, under the `restricted` profile. A load generator in another namespace would be refused by that NetworkPolicy, which kindnet enforces (chapter 20, section 6.2). It sends about 10 requests a second to each service.
 
 **What was checked:**
 

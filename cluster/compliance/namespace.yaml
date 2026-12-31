@@ -1,0 +1,16 @@
+# The only namespace allowed to run kube-bench. It is privileged because the
+# scanner needs hostPID and host mounts; warn/audit stay at restricted so every
+# pod admitted here is still reported. Nothing else may run here (docs/20).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: compliance
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+  annotations:
+    platform/psa-exception: "kube-bench reads host files and processes; see docs/20 section 2"

@@ -1,0 +1,9 @@
+# Trivy config-scan exceptions for cluster/compliance (used by CI, docs/20 section 2).
+# Scoped by path, with the reason, so they can't hide the same finding elsewhere.
+misconfigurations:
+  - id: KSV-0010
+    paths: ["kube-bench-job.yaml"]
+    statement: >
+      Host PID is how kube-bench reads the control-plane processes' flags, which is most of the CIS
+      benchmark. Mitigated: own namespace, no service account token, read-only host mounts, no
+      capabilities, deleted 10 minutes after it ends.

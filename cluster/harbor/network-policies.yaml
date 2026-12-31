@@ -1,0 +1,111 @@
+# Who may connect to Harbor's pods (docs/20 section 6; closes docs/19 finding 22).
+#
+# Before: no NetworkPolicy, so any pod in the cluster could open a connection to
+# Harbor's PostgreSQL (robot accounts, users, the audit log) and Redis (job
+# queue, sessions), protected only by a password. After:
+#
+#   from                                     to                 port
+#   platform-ci, tekton-chains, kyverno,     nginx (the only    8080, 8443
+#   the nodes (containerd pulls)             entry point)
+#   any pod in ns harbor                     core, portal,      any
+#                                            registry, trivy,
+#                                            jobservice, nginx
+#   core, jobservice, the backup job         database           5432
+#   core, jobservice, registry, trivy        redis              6379
+#
+# NetworkPolicies add up: a pod is reachable if ANY policy that selects it
+# allows the connection. The first policy selects every pod and allows nothing,
+# so whatever is not listed is refused.
+#
+# Ingress only. Egress stays open: Harbor's Trivy downloads its vulnerability DB
+# from the internet and replication can reach other registries.
+#
+# The kubelet's own probes come from the node and are not affected: kindnet
+# admits node-to-pod traffic under a deny-all policy (tested in docs/20 6.2).
+# Other CNIs differ; test yours.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: harbor
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: entry-nginx
+  namespace: harbor
+spec:
+  podSelector:
+    matchLabels: {app: harbor, component: nginx}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: {}                      # Harbor itself
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: platform-ci}     # Tekton pushes
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: tekton-chains}   # signatures
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kyverno}         # signature checks
+        # The nodes: containerd pulls through the Service's ClusterIP from the
+        # node's own address. kindnet admits node traffic anyway; this makes
+        # the intent explicit for CNIs that don't. minikube's node network.
+        - ipBlock: {cidr: 192.168.49.0/24}
+      ports:
+        - {port: 8080, protocol: TCP}
+        - {port: 8443, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: intra-harbor
+  namespace: harbor
+spec:
+  # Every Harbor pod except the two data stores, which have their own lists.
+  # NotIn also matches pods without a component label (the backup job).
+  podSelector:
+    matchExpressions:
+      - {key: component, operator: NotIn, values: [database, redis]}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: database
+  namespace: harbor
+spec:
+  podSelector:
+    matchLabels: {app: harbor, component: database}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: component, operator: In, values: [core, jobservice]}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: harbor-db-backup}   # docs/19 4.3
+      ports:
+        - {port: 5432, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis
+  namespace: harbor
+spec:
+  podSelector:
+    matchLabels: {app: harbor, component: redis}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: component, operator: In, values: [core, jobservice, registry, trivy]}
+      ports:
+        - {port: 6379, protocol: TCP}

@@ -3,7 +3,7 @@ ENV ?= dev
 # Argo CD owns platform-dev, so CLI experiments default to their own namespace
 NS  ?= platform-sandbox
 
-.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test harbor-restore-test velero-drill node-failure-drill
+.PHONY: help deps lint test render render-prod images install verify upgrade-demo rollback history uninstall publish-local policy-test rbac-test ci-policy-test slo-test monitoring falco falco-rules falco-test dr-store dr etcd-restore-test vault-restore-test harbor-restore-test velero-drill node-failure-drill compliance cis compliance-test cis-gate-test
 
 help:            ## list the targets
 	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*## /\t/'
@@ -97,3 +97,18 @@ velero-drill:    ## back up ns drtest, delete it, restore it and verify the data
 
 node-failure-drill: ## power off minikube-m02, record what Kubernetes does, then recover it (disruptive, see docs/19)
 	./tests/node-failure-drill.sh
+
+compliance:      ## harden the nodes (encryption at rest, audit log, kubelet TLS), label namespaces, Harbor NetworkPolicies; re-run after minikube start (see docs/20)
+	./cluster/compliance/harden-control-plane.sh
+	kubectl apply -f gitops/namespaces.yaml
+	./cluster/compliance/label-addon-namespaces.sh
+	kubectl apply -f cluster/harbor/network-policies.yaml
+
+cis:             ## CIS Kubernetes Benchmark with kube-bench on every node; evidence in ~/compliance-reports (see docs/20)
+	./cluster/compliance/run-kube-bench.sh
+
+compliance-test: ## prove each control against the live cluster, then gate the CIS results on the exception register (see docs/20)
+	./tests/compliance-tests.sh
+
+cis-gate-test:   ## offline tests of the CIS gate (run in CI)
+	./tests/cis-gate-tests.sh

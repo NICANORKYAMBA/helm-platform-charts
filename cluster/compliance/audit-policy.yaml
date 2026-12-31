@@ -1,0 +1,142 @@
+# Kubernetes API audit policy. See docs/20 section 4.
+#
+# The API server checks the rules top to bottom and uses the FIRST rule that
+# matches, so order matters. Levels:
+#   None             not logged
+#   Metadata         who, what, when, from where, result; no bodies
+#   Request          metadata + the request body
+#   RequestResponse  metadata + request and response bodies
+#
+# Design rules:
+#   1. Never log the body of anything that can hold a secret (Secrets,
+#      ConfigMaps, tokens). Otherwise the audit log becomes a second, unencrypted
+#      copy of every credential, readable by whoever reads logs.
+#   2. Log every change to what controls access (RBAC, admission webhooks,
+#      policies, namespace labels that set Pod Security, CSR approvals) with the
+#      full body. These answer "who changed the rules" after an incident.
+#   3. Drop the high-volume, low-value reads (health checks, leader-election
+#      leases, events, controllers' own list/watch) so the log is affordable to
+#      keep for 30 days.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+# RequestReceived duplicates every entry before the response; skip it.
+omitStages: ["RequestReceived"]
+rules:
+  # --- 1. Noise: not logged at all -------------------------------------------
+  - level: None
+    nonResourceURLs:
+      - /healthz*
+      - /readyz*
+      - /livez*
+      - /version
+      - /metrics
+      - /openapi/*
+      - /api
+      - /apis
+  - level: None
+    resources:
+      - group: coordination.k8s.io
+        resources: ["leases"]
+      - group: ""
+        resources: ["events"]
+      - group: events.k8s.io
+        resources: ["events"]
+
+  # The kubelets' own reads (they watch the ConfigMaps and Secrets their pods
+  # mount). The Node authorizer and NodeRestriction already limit a kubelet to
+  # its own pods' objects, and these were ~10% of the volume (docs/20 4.2).
+  - level: None
+    verbs: ["get", "list", "watch"]
+    userGroups: ["system:nodes"]
+  # Named noise: Kyverno's cleanup controller asks "can I?" about itself in a
+  # loop (~178 entries a minute in this lab). Only this identity is dropped;
+  # anyone else's access review is still logged.
+  - level: None
+    users: ["system:serviceaccount:kyverno:kyverno-cleanup-controller"]
+    verbs: ["create"]
+    resources:
+      - group: authorization.k8s.io
+        resources: ["selfsubjectaccessreviews"]
+
+  # --- 2. Secret material: metadata only, whoever asks -------------------------
+  # Above the system-reads rule on purpose: a stolen controller token reading
+  # Secrets must still show up.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "configmaps", "serviceaccounts/token"]
+      - group: authentication.k8s.io
+        resources: ["tokenreviews"]
+      - group: external-secrets.io
+        resources: ["externalsecrets", "secretstores", "clustersecretstores"]
+
+  # --- 3. Interactive access to workloads: always logged ----------------------
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["pods/exec", "pods/attach", "pods/portforward", "nodes/proxy", "services/proxy"]
+  # A debug container's spec is the evidence (which image, which target).
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources: ["pods/ephemeralcontainers"]
+
+  # --- 4. Changes to the rules themselves: full bodies ------------------------
+  # Except a webhook's own controller rewriting its own webhook configuration
+  # and policy status (Kyverno and Tekton re-write their caBundle every few
+  # seconds; at full body that was 40% of the log). Still logged, without the
+  # body. The same change by any other identity gets the full body below.
+  - level: Metadata
+    verbs: ["update", "patch"]
+    users:
+      - system:serviceaccount:kyverno:kyverno-admission-controller
+      - system:serviceaccount:tekton-pipelines:tekton-pipelines-webhook
+    resources:
+      - group: admissionregistration.k8s.io
+        resources: ["validatingwebhookconfigurations", "mutatingwebhookconfigurations"]
+      - group: policies.kyverno.io
+  - level: RequestResponse
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+    resources:
+      - group: rbac.authorization.k8s.io
+      - group: admissionregistration.k8s.io
+      - group: certificates.k8s.io
+      - group: policies.kyverno.io
+      - group: kyverno.io
+      - group: ""
+        resources: ["namespaces", "serviceaccounts"]
+      - group: networking.k8s.io
+        resources: ["networkpolicies"]
+
+  # --- 5. The cluster's own reads: dropped ------------------------------------
+  - level: None
+    verbs: ["get", "list", "watch"]
+    users:
+      - system:kube-controller-manager
+      - system:kube-scheduler
+      - system:kube-proxy
+      - system:apiserver
+  # Reads by the platform's own controllers. Reads by people and by application
+  # service accounts (platform-dev, ...) are kept: a token stolen from an app
+  # pod is the likeliest one to be abused.
+  - level: None
+    verbs: ["get", "list", "watch"]
+    userGroups:
+      - system:serviceaccounts:kube-system
+      - system:serviceaccounts:kyverno
+      - system:serviceaccounts:tekton-pipelines
+      - system:serviceaccounts:tekton-pipelines-resolvers
+      - system:serviceaccounts:tekton-chains
+      - system:serviceaccounts:monitoring
+      - system:serviceaccounts:argocd
+      - system:serviceaccounts:external-secrets
+      - system:serviceaccounts:falco
+      - system:serviceaccounts:velero
+      - system:serviceaccounts:ingress-nginx
+
+  # --- 6. Every other change: the request body --------------------------------
+  - level: Request
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+
+  # --- 7. Every other read: metadata ------------------------------------------
+  - level: Metadata
